@@ -155,6 +155,9 @@ class AssistAsrStateMachine:
         self.try_flush_question_group(cfg, session, now_mono, False)
         if kind == "ignore" and self.pending_group is None:
             return
+        # Keep the terminal question mark for group classification, not just the cleaned text.
+        if kind == "promote" and pub.rstrip().endswith(("?", "？")):
+            cleaned += "？"
         if self.pending_group is None:
             self.pending_group = PendingASRGroup(
                 source=source,
