@@ -75,6 +75,23 @@ test('Windows release workflow validates the packaged app before publishing', ()
   assert.match(source, /working-directory: desktop\s+shell: pwsh\s+run: \|\s+node verify-packaged-app\.js --version \(\$env:GITHUB_REF_NAME\.Substring\(1\)\)/);
 });
 
+test('Windows release workflow smoke-tests the packaged capture worker before publishing', () => {
+  const source = fs.readFileSync(workflowPath, 'utf8');
+  const distIndex = source.indexOf('npm run dist');
+  const captureIndex = source.indexOf('node verify-backend-capture.js');
+  const uploadIndex = source.indexOf('uses: actions/upload-artifact@v4');
+  const publishIndex = source.indexOf('softprops/action-gh-release');
+  assert.ok(captureIndex > distIndex, 'capture smoke must run after the frozen backend is built');
+  assert.ok(uploadIndex > captureIndex, 'capture smoke must precede artifact upload');
+  assert.ok(publishIndex > captureIndex, 'capture smoke must precede publishing');
+  assert.match(source, /verify-backend-capture\.js --backend build\/backend/);
+});
+
+test('desktop CI runs the packaged capture gate tests explicitly', () => {
+  const source = fs.readFileSync(path.join(__dirname, '..', '.github', 'workflows', 'ci.yml'), 'utf8');
+  assert.match(source, /node --test[^\n]*\bverify-backend-capture\.test\.js\b/);
+});
+
 test('desktop CI runs the packaged app gate tests explicitly', () => {
   const source = fs.readFileSync(path.join(__dirname, '..', '.github', 'workflows', 'ci.yml'), 'utf8');
   assert.match(source, /node --test[^\n]*\bverify-packaged-app\.test\.js\b/);
