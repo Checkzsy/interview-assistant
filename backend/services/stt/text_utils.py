@@ -111,8 +111,9 @@ TERM_CORRECTIONS = {
     r"(?i)(?<![a-zA-Z])circle(?![a-zA-Z])": "SQL",
     r"(?i)Rose(?=和\s*Skills|和\s*skills)": "rules",
     r"(?i)Rose\s*和\s*SQL(?=的区别)": "rules和Skills",
-    r"(?i)如\s*Redis\s*和\s*SQL\s*的区别.{0,4}什么": "rules和Skills的区别是什么",
-    r"(?i)如\s*Redis\s*[、,，和]\s*ZSET\s*的区别是什么": "rules和Skills的区别是什么",
+    # 只修 TTS 回放里带“也是/试试”的乱码尾巴；干净的 Redis/SQL 问句必须原样保留。
+    # 负向后顾避免把“比如/例如/诸如”里的“如”连同前缀字一起吞掉。
+    r"(?i)(?<![比例诸正假])如\s*Redis\s*和\s*SQL\s*的区别(?:也是|试试)什么": "rules和Skills的区别是什么",
     r"(?i)SQL\s*所以失效": "SQL 索引失效",
     r"(?i)(?<![a-zA-Z])setcode(?![a-zA-Z])": "SQL code",
     r"(?i)SekoAI": "SQL AI",
@@ -123,7 +124,7 @@ TERM_CORRECTIONS = {
     r"类诊陷漏|类诊泄漏": "内存泄漏",
     r"偶尔M": "OOM",
     r"财与": "参与",
-    r"平衫|平侧|平测|频测|评课|平分": "评测",
+    r"平衫|平侧|平测|频测|评课": "评测",
     r"材料圆模型": "裁判员模型",
     r"机座模型": "基座模型",
     r"侧开": "测开",
@@ -149,8 +150,7 @@ TERM_CORRECTIONS = {
 }
 
 INTERVIEW_TERM_CORRECTIONS = {
-    r"(?i)(?<![a-zA-Z])child(?![a-zA-Z])": "pipeline",
-    r"(?i)色吧": "server",
+    r"所引(?=优化|失效|回表|下推|结构|原理|覆盖|设计|底层|B\+|树|扫描|合并)": "索引",
 }
 
 # ---------------------------------------------------------------------------
@@ -268,12 +268,73 @@ def postprocess_interview_transcription(text: str) -> str:
     return text
 
 
+_HOTWORD_BANK_LIMITS = (150, 90, 60)
+_HOTWORD_ASCII_TAIL_LIMIT = 140
+_HOTWORD_PRIORITY_TERMS = (
+    "Linux", "Git", "GitHub", "CI", "CD", "DevOps", "CPU", "GPU",
+    "WebSocket", "TCP", "UDP", "JSON", "HTTP", "HTTPS",
+    "Elasticsearch", "Zookeeper", "CAP", "BASE", "Raft", "Paxos",
+    "Pandas", "PyTorch", "Pydantic", "uvicorn", "GIL",
+)
+_ASR_LANGUAGE_CODES = {"auto", "zh", "en", "ja", "ko", "yue", "zh-en", "zh-cn", "zh-tw"}
+
+
+def _build_hotwords(position: str, language: str) -> str:
+    """Build the Whisper hotword string: position terms, then stack, then general.
+
+    faster-whisper keeps only the first half of the decoder context for hotwords,
+    so each bank gets a character budget and no term is cut mid-word. The per-bank
+    budgets favour Chinese domain terms; a bounded English tail then restores the
+    common infrastructure words those budgets would otherwise drop.
+    """
+    banks = [TECH_VOCAB.get((key or "").strip(), "") for key in (position, language, "通用")]
+    seen: set[str] = set()
+    chosen: list[str] = []
+    for bank, limit in zip(banks, _HOTWORD_BANK_LIMITS):
+        used = 0
+        for term in bank.split():
+            if term in seen:
+                continue
+            addition = len(term) + (1 if chosen else 0)
+            if used + addition > limit:
+                break
+            seen.add(term)
+            chosen.append(term)
+            used += addition
+
+    available = {term for bank in banks for term in bank.split()}
+    tail_terms = [term for term in _HOTWORD_PRIORITY_TERMS if term in available]
+    tail_terms.extend(
+        term for bank in banks for term in bank.split() if term not in _HOTWORD_PRIORITY_TERMS
+    )
+    used = 0
+    for term in tail_terms:
+        if term in seen or not any(c.isascii() and c.isalpha() for c in term):
+            continue
+        addition = len(term) + (1 if chosen else 0)
+        if used + addition > _HOTWORD_ASCII_TAIL_LIMIT:
+            continue
+        seen.add(term)
+        chosen.append(term)
+        used += addition
+    return " ".join(chosen)
+
+
 def _build_initial_prompt(position: str, language: str) -> str:
     """Short demonstration prompt for Whisper (keep ~100 chars to avoid hallucination)."""
-    return (
-        "这是一段技术面试语音，可能中英混说且口音不标准。"
-        "请优先识别技术术语英文原词，如 Redis、ZSET、Sorted Set、MySQL、Docker、Kubernetes、API。"
-    )
+    position = (position or "").strip()[:20]
+    language = (language or "").strip()[:20]
+    parts = ["这是一段技术面试语音，可能中英混说且口音不标准。"]
+    if position:
+        parts.append(f"岗位是{position}。")
+    # Candidate ASR passes its ASR language code (auto/zh/...) here; that is not
+    # a tech stack and must not become "技术栈是auto。".
+    if language and (
+        language in TECH_VOCAB or language.lower() not in _ASR_LANGUAGE_CODES
+    ):
+        parts.append(f"技术栈是{language}。")
+    parts.append("请优先识别技术术语原词。")
+    return "".join(parts)
 
 
 # ---------------------------------------------------------------------------

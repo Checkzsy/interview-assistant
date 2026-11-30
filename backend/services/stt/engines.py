@@ -19,7 +19,7 @@ from typing import Optional, Any
 import requests
 
 from core.logger import get_logger
-from .text_utils import TECH_VOCAB, _postprocess, _build_initial_prompt
+from .text_utils import _postprocess, _build_initial_prompt, _build_hotwords
 from .model_files import prepare_model_files, _BUNDLED_WHISPER_FILES, _require_bundled_model_files
 
 _log = get_logger("stt.engines")
@@ -787,14 +787,7 @@ class STTEngine:
         whisper_lang: Optional[str] = None if self.language in ("auto", "zh-en") else self.language
         initial_prompt = _build_initial_prompt(position, language)
 
-        hotwords_list = []
-        for key in ["通用", language, position]:
-            v = TECH_VOCAB.get(key)
-            if v:
-                for w in v.split():
-                    if w and any(c.isascii() and c.isalpha() for c in w):
-                        hotwords_list.append(w)
-        hotwords_str = " ".join(dict.fromkeys(hotwords_list))[:900]
+        hotwords_str = _build_hotwords(position, language)
 
         kwargs = dict(
             language=whisper_lang,
