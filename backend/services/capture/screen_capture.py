@@ -49,9 +49,6 @@ def capture_primary_region_data_url(region: str = "left_half", max_long_edge: in
     - Windows: CREATE_NO_WINDOW，不弹出控制台
     - 与主进程分离 session，降低终端/IDE 因本进程图形调用被抢焦点的概率
     """
-    worker = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_screen_capture_worker.py")
-    if not os.path.isfile(worker):
-        raise ScreenCaptureError("截屏子进程脚本缺失")
     valid = ("full", "left_half", "right_half", "top_half", "bottom_half")
     region = (region or "left_half").strip()
     if region not in valid:
@@ -61,8 +58,17 @@ def capture_primary_region_data_url(region: str = "left_half", max_long_edge: in
     except (TypeError, ValueError):
         max_long_edge = 1600
 
+    if getattr(sys, "frozen", False):
+        # 打包后没有独立 python 解释器，.py 也不会落盘：让 backend.exe 以 worker 模式再启动自己
+        args = [sys.executable, "--screen-capture-worker", region, str(max_long_edge)]
+    else:
+        worker = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_screen_capture_worker.py")
+        if not os.path.isfile(worker):
+            raise ScreenCaptureError("截屏子进程脚本缺失")
+        args = [sys.executable, worker, region, str(max_long_edge)]
+
     kwargs: dict = {
-        "args": [sys.executable, worker, region, str(max_long_edge)],
+        "args": args,
         "capture_output": True,
         "timeout": 20,
         "stdin": subprocess.DEVNULL,

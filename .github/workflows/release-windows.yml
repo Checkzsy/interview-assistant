@@ -101,6 +101,16 @@ jobs:
           # a build that would surface 「应用无法启动」 fails here instead.
           node verify-backend-startup.js --backend build/backend --timeout 35000
 
+      - name: Smoke-test packaged backend screenshot worker
+        working-directory: desktop
+        shell: pwsh
+        run: |
+          # The frozen build has no python.exe and ships no .py worker script, so a
+          # screenshot must re-launch backend.exe in --screen-capture-worker mode.
+          # Without that dispatch the child starts the server and never exits, so
+          # the gate fails on its timeout instead of shipping a broken capture button.
+          node verify-backend-capture.js --backend build/backend --timeout 20000
+
       - name: Validate published update metadata against the installer
         working-directory: desktop
         shell: pwsh

@@ -79,18 +79,19 @@ def _encode_capture(rgb: bytes, size: tuple[int, int], max_long_edge: int) -> di
     }
 
 
-def main() -> None:
+def main(argv: list[str] | None = None) -> None:
+    args = sys.argv[1:] if argv is None else list(argv)
     try:
         import mss
         import mss.tools
     except ImportError:
         print("mss missing", file=sys.stderr)
         sys.exit(2)
-    region_kind = (sys.argv[1] or "left_half").strip() if len(sys.argv) > 1 else "left_half"
+    region_kind = (args[0] or "left_half").strip() if args else "left_half"
     if region_kind not in ("full", "left_half", "right_half", "top_half", "bottom_half"):
         region_kind = "left_half"
     try:
-        max_long_edge = int(sys.argv[2]) if len(sys.argv) > 2 else 1600
+        max_long_edge = int(args[1]) if len(args) > 1 else 1600
     except (TypeError, ValueError):
         max_long_edge = 1600
     try:
