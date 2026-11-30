@@ -1909,7 +1909,7 @@ def _run_candidate_worker(group: _RecordingGroup):
                 final_audio,
                 AudioCapture.SAMPLE_RATE,
                 position=local_cfg.position,
-                language=final_language,
+                language=local_cfg.language,
                 provider=final_provider,
                 whisper_model=final_model,
                 whisper_language=final_language,

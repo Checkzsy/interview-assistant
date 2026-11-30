@@ -283,9 +283,11 @@ def test_late_candidate_asr_cannot_publish_or_stop_new_capture(monkeypatch):
 
     # 必须显式给出配置：真实 config.json 在开发者机器上可能开着候选人 ASR,
     # CI 上没有该文件则默认关闭, worker 会每轮 continue 而永远到不了转写。
-    monkeypatch.setattr(pipeline, "get_config", lambda: _candidate_cfg())
+    monkeypatch.setattr(pipeline, "get_config", lambda: _candidate_cfg(language="Python"))
+    asr_calls = []
 
     def transcribe(*args, **kwargs):
+        asr_calls.append(kwargs)
         entered_infer.set()
         assert release_infer.wait(timeout=2)
         return "候选人旧回答"
@@ -310,6 +312,8 @@ def test_late_candidate_asr_cannot_publish_or_stop_new_capture(monkeypatch):
     assert published == []
     assert audio.stop_calls == []
     assert audio.is_running is True
+    assert asr_calls[0]["language"] == "Python"
+    assert asr_calls[0]["whisper_language"] == "zh"
 
 
 def test_old_flush_worker_cannot_flush_new_group(monkeypatch):
