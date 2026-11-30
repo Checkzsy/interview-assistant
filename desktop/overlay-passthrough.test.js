@@ -6,6 +6,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { createOverlayPassthroughController } = require('./overlayInput');
+const { getFrostedOverlayBounds } = require('./windowOptions');
 
 const MAIN_SOURCE = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
 
@@ -40,13 +41,26 @@ function createHarness(overrides = {}) {
     getOverlayWindow: () => activeOverlay,
     isOverlayVisible: () => true,
     isRecoveryShortcutOwned: () => true,
-    onChange: (enabled) => stateChanges.push(enabled),
+    onChange: (enabled, { persist = false } = {}) => {
+      stateChanges.push(enabled);
+      if (persist) overrides.onPreferenceChange?.(enabled);
+    },
     onUnavailable: (message) => notices.push(message),
     ...controllerOverrides,
   });
   return { calls, controller, notices, overlay: activeOverlay, stateChanges };
 }
 
+test('automatic and recovery toggles can change native state without changing saved preference', () => {
+  const preferenceChanges = [];
+  const { controller } = createHarness({ onPreferenceChange: (enabled) => preferenceChanges.push(enabled) });
+  assert.deepEqual(controller.setEnabled(true), { ok: true, enabled: true });
+  assert.deepEqual(controller.restoreBeforeReveal(), { ok: true, enabled: false });
+  assert.deepEqual(preferenceChanges, []);
+  assert.deepEqual(controller.setEnabled(true, { persist: true }), { ok: true, enabled: true });
+  assert.deepEqual(controller.setEnabled(false, { persist: true }), { ok: true, enabled: false });
+  assert.deepEqual(preferenceChanges, [true, false]);
+});
 test('enables passthrough only for a visible ready overlay with an owned recovery shortcut', () => {
   for (const blocked of [
     { isOverlayVisible: () => false },
@@ -153,7 +167,7 @@ test('main exposes a native tray checkbox that reflects real passthrough state',
   assert.match(MAIN_SOURCE, /label: '悬浮窗鼠标穿透',\s*type: 'checkbox'/);
   assert.match(
     MAIN_SOURCE,
-    /overlayPassthroughController\.setEnabled\(menuItem\.checked\);\s*syncOverlayPassthroughMenu\(\);/,
+    /overlayPassthroughController\.setEnabled\(menuItem\.checked, \{ persist: true \}\);\s*syncOverlayPassthroughMenu\(\);/,
   );
   assert.match(
     MAIN_SOURCE,
@@ -161,6 +175,41 @@ test('main exposes a native tray checkbox that reflects real passthrough state',
   );
 });
 
+test('passthrough preference defaults on and is persisted only by user toggles', () => {
+  assert.match(MAIN_SOURCE, /function getOverlayPassthroughPreference\(\)[\s\S]*return typeof saved\?\.overlayPassthroughEnabled === 'boolean' \? saved\.overlayPassthroughEnabled : true/);
+  assert.match(MAIN_SOURCE, /onChange: \(enabled[^)]*\) => \{[\s\S]*if \(persist\) saveOverlayPassthroughPreference\(enabled\)/);
+  // 调用点必须带分号，避免把函数定义本身也算进去。
+  const reapplyCalls = MAIN_SOURCE.match(/applyOverlayPassthroughPreference\(\);/g) || [];
+  assert.equal(reapplyCalls.length, 3, `expected reapply at load/show/visible, got ${reapplyCalls.length}`);
+  const reloadStart = MAIN_SOURCE.indexOf("overlayWindow.webContents.on('did-finish-load'");
+  const reloadEnd = MAIN_SOURCE.indexOf("overlayWindow.on('show'", reloadStart);
+  assert.ok(reloadStart >= 0 && reloadEnd > reloadStart, 'did-finish-load handler region not found');
+  const reloadHandler = MAIN_SOURCE.slice(reloadStart, reloadEnd);
+  assert.match(reloadHandler, /_overlayReady = true;\s*syncOverlayPassthroughMenu\(\);[\s\S]*?applyOverlayPassthroughPreference\(\);/);
+  const showBody = extractFunctionBody(MAIN_SOURCE, 'function showOverlayWindow()');
+  assert.match(showBody, /applyOverlayPassthroughPreference\(\);/);
+  const stateBody = extractFunctionBody(MAIN_SOURCE, 'function sendOverlayState(payload)');
+  assert.match(stateBody, /modeChanged = Boolean\(payload\?\.visible && previous\?\.visible[\s\S]*payload\.mode !== previous\.mode/);
+  assert.match(stateBody, /if \(becameVisible \|\| modeChanged\) applyOverlayPassthroughPreference\(\)/);
+  // 样式切换路径不能抢先覆盖 lastOverlayState，否则 sendOverlayState 看不到旧 mode。
+  assert.doesNotMatch(MAIN_SOURCE, /lastOverlayState = state;\s*\n\s*sendOverlayState\(state\)/);
+  assert.match(MAIN_SOURCE, /toggleOverlayPassthrough:\s*\(\) => \{\s*overlayPassthroughController\.setEnabled\(!overlayPassthroughController\.isEnabled\(\), \{ persist: true \}\)/);
+});
+
+test('frosted mode uses an independent 640x440 bounds helper and does not reuse prompt size', () => {
+  const boundsBody = extractFunctionBody(MAIN_SOURCE, 'function getNormalOverlayBounds(mode)');
+  assert.match(boundsBody, /mode === 'glass'[\s\S]*getFrostedOverlayBounds/);
+  assert.match(boundsBody, /glassPosition/);
+  const persistBody = extractFunctionBody(MAIN_SOURCE, 'function persistOverlayPosition(force = false, modeAtSchedule = null)');
+  assert.match(persistBody, /modeAtSchedule && mode !== modeAtSchedule/);
+  assert.match(persistBody, /mode === 'glass'[\s\S]*saved\.glassPosition = record[\s\S]*saved\.position = record/);
+  const scheduleBody = extractFunctionBody(MAIN_SOURCE, 'function schedulePersistOverlayPosition(force = false)');
+  assert.match(scheduleBody, /const scheduledMode = currentOverlayMode\(\)/);
+  assert.match(scheduleBody, /persistOverlayPosition\(scheduledForce, scheduledMode\)/);
+  const windowOptionsSource = fs.readFileSync(path.join(__dirname, 'windowOptions.js'), 'utf8');
+  assert.match(windowOptionsSource, /FROSTED_OVERLAY_DEFAULT_WIDTH = 640/);
+  assert.match(windowOptionsSource, /FROSTED_OVERLAY_DEFAULT_HEIGHT = 440/);
+});
 test('reload and show transitions close passthrough before reusing the overlay', () => {
   const loadStart = MAIN_SOURCE.indexOf("webContents.on('did-start-loading'");
   const loadListeners = MAIN_SOURCE.slice(

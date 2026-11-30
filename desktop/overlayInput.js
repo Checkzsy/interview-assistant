@@ -11,12 +11,12 @@ function createOverlayPassthroughController({
 }) {
   let enabled = false;
 
-  function setEnabled(nextEnabled) {
+  function setEnabled(nextEnabled, { persist = false } = {}) {
     const win = getOverlayWindow();
     if (!win || win.isDestroyed()) {
       const wasEnabled = enabled;
       enabled = false;
-      if (wasEnabled) onChange(false);
+      if (wasEnabled) onChange(false, { persist: false });
       return { ok: !nextEnabled, enabled: false };
     }
 
@@ -33,7 +33,7 @@ function createOverlayPassthroughController({
         return { ok: false, enabled: false };
       }
       enabled = true;
-      onChange(true);
+      onChange(true, { persist });
       return { ok: true, enabled: true };
     }
 
@@ -41,7 +41,7 @@ function createOverlayPassthroughController({
     try {
       win.setIgnoreMouseEvents(false);
       enabled = false;
-      onChange(false);
+      onChange(false, { persist });
       return { ok: true, enabled: false };
     } catch {
       win._overlayInputFaulted = true;
@@ -54,7 +54,7 @@ function createOverlayPassthroughController({
       }
       if (destroyed) {
         enabled = false;
-        onChange(false);
+        onChange(false, { persist: false });
       }
       onUnavailable('悬浮窗鼠标恢复失败，已关闭悬浮窗；可再次打开以恢复交互。');
       return { ok: false, enabled, destroyed };

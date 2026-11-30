@@ -8,6 +8,7 @@ const {
   consumePendingOverlayShow,
   createOverlayChromeOptions,
   getPromptOverlayInitialWidth,
+  getFrostedOverlayBounds,
   relayChildOutput,
   writeToStreamSafely,
 } = require('./windowOptions');
@@ -39,6 +40,35 @@ test('prompt overlay width falls back safely when persisted width is invalid', (
   assert.equal(getPromptOverlayInitialWidth(undefined, 9999), PROMPT_OVERLAY_MAX_WIDTH);
 });
 
+test('frosted overlay defaults to 640x440 and clamps bounds to work area', () => {
+  assert.deepEqual(getFrostedOverlayBounds(
+    { x: 0, y: 0, width: 1920, height: 1080 },
+    null,
+  ), { x: 640, y: 320, width: 640, height: 440 });
+  assert.deepEqual(getFrostedOverlayBounds(
+    { x: 0, y: 0, width: 500, height: 300 },
+    { x: 480, y: 280, w: 640, h: 440 },
+  ), { x: 8, y: 8, width: 484, height: 284 });
+});
+
+test('frosted overlay reuses a user-resized size within the work area', () => {
+  const minimum = { width: 300, height: 100 };
+  assert.deepEqual(getFrostedOverlayBounds(
+    { x: 0, y: 0, width: 1920, height: 1080 },
+    { x: 100, y: 120, w: 800, h: 600 },
+    minimum,
+  ), { x: 100, y: 120, width: 800, height: 600 });
+  assert.deepEqual(getFrostedOverlayBounds(
+    { x: 0, y: 0, width: 1920, height: 1080 },
+    { x: 0, y: 0, w: 5000, h: 5000 },
+    minimum,
+  ), { x: 8, y: 8, width: 1904, height: 1064 });
+  assert.deepEqual(getFrostedOverlayBounds(
+    { x: 0, y: 0, width: 1920, height: 1080 },
+    { x: 10, y: 10, w: 100, h: 50 },
+    minimum,
+  ), { x: 10, y: 10, width: 640, height: 440 });
+});
 test('pending overlay show is discarded after the overlay was hidden', () => {
   const win = { _pendingShow: true };
 

@@ -50,6 +50,7 @@ const {
   PROMPT_OVERLAY_MAX_WIDTH,
   consumePendingOverlayShow,
   createOverlayChromeOptions,
+  getFrostedOverlayBounds,
   getPromptOverlayInitialWidth,
   relayChildOutput,
 } = require('./windowOptions');
@@ -244,15 +245,36 @@ function revealMainWindow(options) {
   return bootstrapGate.reveal(() => revealMainWindowNow(options));
 }
 
-// A6：穿透状态瞬态、不落盘。开关前要求 overlay 可见且可用、恢复键真的由本进程注册成功；
+// 穿透是用户偏好：默认开启；只有托盘/Ctrl+1 显式切换才落盘，自动路径不得覆盖。
+function getOverlayPassthroughPreference() {
+  const saved = loadOverlayWindowState();
+  return typeof saved?.overlayPassthroughEnabled === 'boolean' ? saved.overlayPassthroughEnabled : true;
+}
+
+function saveOverlayPassthroughPreference(enabled) {
+  const saved = loadOverlayWindowState();
+  if (saved.overlayPassthroughEnabled === enabled) return;
+  saved.overlayPassthroughEnabled = Boolean(enabled);
+  saveOverlayWindowState(saved);
+}
+
+// 在首帧/重新显示/加载完成后恢复偏好；被控制器守卫拦下时静默等待下一次机会。
+function applyOverlayPassthroughPreference() {
+  if (!getOverlayPassthroughPreference()) return;
+  if (overlayPassthroughController.isEnabled()) return;
+  overlayPassthroughController.setEnabled(true);
+}
+
+// A6：开关前要求 overlay 可见且可用、恢复键真的由本进程注册成功；
 // native 调用失败时不谎报开启；恢复失败则销毁窗口，避免“界面说关了、实际仍穿透”。
 overlayPassthroughController = createOverlayPassthroughController({
   getOverlayWindow: () => overlayWindow,
   isOverlayVisible: () => Boolean(lastOverlayState?.visible) && Boolean(overlayWindow?._overlayReady),
   isRecoveryShortcutOwned: () => shortcutRegistry?.owns('toggleOverlayPassthrough'),
-  onChange: (enabled) => {
+  onChange: (enabled, { persist = false } = {}) => {
+    if (persist) saveOverlayPassthroughPreference(enabled);
     syncOverlayPassthroughMenu();
-    if (enabled) {
+    if (enabled && persist) {
       notifyDesktopToast('悬浮窗已鼠标穿透，再次按下恢复键或显示窗口可恢复', 'info');
     }
   },
@@ -392,6 +414,20 @@ function getFocusOverlayBounds() {
 }
 
 function getNormalOverlayBounds(mode) {
+  if (mode === 'glass') {
+    // 磨砂模式独立保存位置，避免与 prompt 自适应宽度互相污染；默认 640x440 并夹在工作区内。
+    const savedGlass = loadOverlayWindowState()?.glassPosition;
+    const hasStoredGlass = Boolean(
+      savedGlass && Number.isFinite(savedGlass.x) && Number.isFinite(savedGlass.y),
+    );
+    const area = (hasStoredGlass
+      ? screen.getDisplayNearestPoint({ x: savedGlass.x, y: savedGlass.y })
+      : screen.getPrimaryDisplay()).workArea;
+    return getFrostedOverlayBounds(area, hasStoredGlass ? savedGlass : null, {
+      width: OVERLAY_PRESET.minWidth,
+      height: OVERLAY_PRESET.minHeight,
+    });
+  }
   // getStoredOverlayPosition 内部已载入状态，这里复用同一份缓存
   const saved = loadOverlayWindowState();
   const storedPos = getStoredOverlayPosition();
@@ -418,7 +454,7 @@ function getNormalOverlayBounds(mode) {
 
 function applyOverlayModeBounds() {
   if (!overlayWindow || overlayWindow.isDestroyed()) return;
-  const mode = lastOverlayState?.mode || (lastOverlayState?.showBg === false ? 'prompt' : 'glass');
+  const mode = currentOverlayMode();
   overlayWindow.setMinimumSize(
     mode === 'prompt' ? PROMPT_OVERLAY_MIN_SIZE.width : OVERLAY_PRESET.minWidth,
     mode === 'prompt' ? PROMPT_OVERLAY_MIN_SIZE.height : OVERLAY_PRESET.minHeight,
@@ -427,24 +463,37 @@ function applyOverlayModeBounds() {
   overlayWindow.setBounds(bounds, false);
 }
 
-function persistOverlayPosition(force = false) {
+function currentOverlayMode() {
+  return lastOverlayState?.mode || (lastOverlayState?.showBg === false ? 'prompt' : 'glass');
+}
+
+function persistOverlayPosition(force = false, modeAtSchedule = null) {
   if (!overlayWindow || overlayWindow.isDestroyed()) return;
-  if (lastOverlayState?.mode === 'focus') return;
+  const mode = currentOverlayMode();
+  if (mode === 'focus') return;
+  // 180ms 延迟期间若已切换显示方式，旧事件不能再写到新模式的槽位。
+  if (modeAtSchedule && mode !== modeAtSchedule) return;
   // fuse 屏蔽窗口 resize/moved 事件在程序化 setBounds 后 500ms 内的频繁写盘;
   // force=true 用于程序化设尺寸后的显式落盘 (来自 resize-overlay-window IPC), 绕过 fuse。
   if (!force && Date.now() < overlayAutoResizeUntil) return;
   const bounds = overlayWindow.getBounds();
   const saved = loadOverlayWindowState();
-  saved.position = { x: bounds.x, y: bounds.y, w: bounds.width, h: bounds.height };
+  const record = { x: bounds.x, y: bounds.y, w: bounds.width, h: bounds.height };
+  if (mode === 'glass') {
+    saved.glassPosition = record;
+  } else {
+    saved.position = record;
+  }
   saveOverlayWindowState(saved);
 }
 
 function schedulePersistOverlayPosition(force = false) {
   if (overlayPositionSaveTimer) clearTimeout(overlayPositionSaveTimer);
   const scheduledForce = force;
+  const scheduledMode = currentOverlayMode();
   overlayPositionSaveTimer = setTimeout(() => {
     overlayPositionSaveTimer = null;
-    persistOverlayPosition(scheduledForce);
+    persistOverlayPosition(scheduledForce, scheduledMode);
   }, 180);
 }
 
@@ -702,6 +751,8 @@ function createOverlayWindow() {
       if (!overlayWindow || overlayWindow.isDestroyed()) return;
       overlayWindow._overlayReady = true;
       syncOverlayPassthroughMenu();
+      // 重新加载/首次就绪后恢复用户的穿透偏好，且不写入偏好本身。
+      applyOverlayPassthroughPreference();
       if (consumePendingOverlayShow(overlayWindow, lastOverlayState?.visible)) {
         showOverlayWindow();
       }
@@ -745,8 +796,14 @@ function createOverlayWindow() {
 }
 
 function sendOverlayState(payload) {
+  // 从隐藏到可见或切换显示方式时重新落实穿透偏好；普通状态更新（宽度/文字）不重复触发。
+  const previous = lastOverlayState;
+  const becameVisible = Boolean(payload?.visible) && !previous?.visible;
+  const modeChanged = Boolean(payload?.visible && previous?.visible
+    && payload?.mode && previous?.mode && payload.mode !== previous.mode);
   lastOverlayState = payload;
   syncOverlayPassthroughMenu();
+  if (becameVisible || modeChanged) applyOverlayPassthroughPreference();
   [mainWindow, overlayWindow].forEach((win) => {
     if (!win || win.isDestroyed()) return;
     win.webContents.send('overlay-state', payload);
@@ -781,6 +838,8 @@ function showOverlayWindow() {
   overlayWindow.setFocusable(false);
   // 先落实保护位再 show，避免 show 那一帧处于未受保护状态
   applyOverlayVisuals(overlayWindow);
+  // 先落实穿透再 show，避免第一帧抢到鼠标；showInactive 本身不抢焦点。
+  applyOverlayPassthroughPreference();
   if (process.platform === 'darwin' || process.platform === 'win32') {
     overlayWindow.showInactive();
   } else {
@@ -934,7 +993,7 @@ function createTray() {
       checked: false,
       enabled: false,
       click: (menuItem) => {
-        overlayPassthroughController.setEnabled(menuItem.checked);
+        overlayPassthroughController.setEnabled(menuItem.checked, { persist: true });
         syncOverlayPassthroughMenu();
       },
     },
@@ -1208,7 +1267,7 @@ const shortcutCallbacks = {
   overlayScrollPrevQuestion: () => overlayCommands.sendScroll('question', 'up'),
   overlayScrollNextQuestion: () => overlayCommands.sendScroll('question', 'down'),
   toggleOverlayPassthrough: () => {
-    overlayPassthroughController.setEnabled(!overlayPassthroughController.isEnabled());
+    overlayPassthroughController.setEnabled(!overlayPassthroughController.isEnabled(), { persist: true });
   },
 };
 
@@ -1365,7 +1424,8 @@ ipcMain.handle('sync-overlay-window', (_event, payload = {}) => {
     }
   }
 
-  lastOverlayState = state;
+  // 不要在这里预先赋值 lastOverlayState：sendOverlayState 需要旧值判断
+  // “隐藏→可见”和“切换显示方式”，再由它统一写入新状态。
   sendOverlayState(state);
   syncFocusOverlayShortcuts();
 
