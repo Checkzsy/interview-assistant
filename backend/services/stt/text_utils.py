@@ -415,6 +415,11 @@ _QUESTION_CUE = re.compile(
     r"展开讲讲|详细说说|举个例子|继续讲|接着说)",
     re.IGNORECASE,
 )
+_ALTERNATIVE_QUESTION_CUE = re.compile(
+    r"(?:你|您)(?:更)?(?:看好|倾向(?:于)?|偏向|选择)\s*"
+    r"[^。.！？!?；;，,、\s][^。.！？!?；;，,]{0,39}?"
+    r"[，,]?\s*还是\s*[^。.！？!?；;，,、\s]"
+)
 _DIRECTIVE_QUESTION_CUE = re.compile(
     r"(?:请|你|麻烦|帮我|能否|能不能|可不可以).{0,24}"
     r"(?:介绍|说|讲|聊|解释|分析|设计|实现|排查|优化|比较|总结|展开)(?:一下|下)?",
@@ -551,7 +556,7 @@ def classify_asr_question_candidate(
     sig = transcription_significant_len(normalized)
     need = max(2, int(min_significant_chars))
     has_question_mark = "?" in text or "？" in text
-    has_question_cue = bool(_QUESTION_CUE.search(normalized))
+    has_question_cue = bool(_QUESTION_CUE.search(normalized) or _ALTERNATIVE_QUESTION_CUE.search(normalized))
     has_directive_cue = bool(_DIRECTIVE_QUESTION_CUE.search(normalized))
     has_tail_question = bool(re.search(r"(?:吗|么|呢)$", normalized))
     incomplete_tail = bool(_INCOMPLETE_TAIL.search(normalized))
@@ -586,6 +591,13 @@ def is_asr_question_constraint_tail(text: str) -> bool:
     return bool(_QUESTION_CONSTRAINT_TAIL.search(normalized))
 
 
+def _question_group_parts(text: str) -> list[str]:
+    parts = split_question_like_text(text) or [normalize_transcription_for_analysis(text)]
+    if parts[-1] and text.rstrip().endswith(("?", "？")):
+        parts[-1] += "？"
+    return parts
+
+
 def is_viable_asr_question_group(
     texts: list[str],
     min_significant_chars: int = 4,
@@ -593,8 +605,7 @@ def is_viable_asr_question_group(
     cleaned_parts: list[str] = []
     saw_promote = False
     for text in texts:
-        parts = split_question_like_text(text) or [normalize_transcription_for_analysis(text)]
-        for part in parts:
+        for part in _question_group_parts(text):
             if not part:
                 continue
             kind, cleaned = classify_asr_question_candidate(part, min_significant_chars)
@@ -615,8 +626,7 @@ def is_viable_asr_question_group(
 def build_asr_question_group_text(texts: list[str], max_items: int = 4) -> str:
     items: list[str] = []
     for text in texts:
-        parts = split_question_like_text(text) or [normalize_transcription_for_analysis(text)]
-        for part in parts:
+        for part in _question_group_parts(text):
             if not part:
                 continue
             kind, cleaned = classify_asr_question_candidate(part, 2)

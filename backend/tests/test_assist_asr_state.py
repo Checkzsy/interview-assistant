@@ -188,3 +188,56 @@ def test_late_constraint_tail_is_merged_before_question_flush():
     assert "不要结合项目" in question_text
     assert state.pending_group is not None
     assert state.pending_group.utterances == ["pipeline 里怎么做 retry 和 timeout"]
+
+
+def _submitted_questions(fragments):
+    submitted = []
+    state = AssistAsrStateMachine(
+        broadcast=lambda _data: None,
+        submit_answer_task=lambda task: submitted.append(task[0]) or True,
+        begin_asr_turn=lambda: len(submitted) + 1,
+        record_asr_turn=lambda _now: None,
+        is_high_churn_submission=lambda _cfg, _now: False,
+        logger=_Logger(),
+    )
+    session = reset_session()
+    cfg = _cfg()
+    for when, text in fragments:
+        state.handle_auto_detect_asr_text(cfg, session, text, "conversation_mic", when)
+    state.try_flush_question_group(cfg, session, now_mono=fragments[-1][0] + 2)
+    return submitted
+
+
+def test_independent_interviewer_questions_reach_the_answer_queue():
+    texts = [
+        "原来是班主任大人稀客稀客快快去上茶。 可是我们没有茶。",
+        "好呀那我开始问了你最近有没有遇到什么开心的事呀?",
+        "如果可以瞬间移动你现在最想去哪里做什么呢?",
+        "你觉得现在人工智能在哪个技术领域的突破最让你惊讶?",
+        "未来五年你觉得量子计算会在哪些实际场景中实现商业化应用。",
+        "现在的自动驾驶技术你更看好纯视觉方案还是多传感器融合方案。",
+    ]
+    assert _submitted_questions([(i * 20, text) for i, text in enumerate(texts)]) == [
+        text.rstrip("?。") for text in texts[1:]
+    ]
+
+
+def test_short_explicit_question_survives_grouping_with_a_constraint():
+    [question] = _submitted_questions([(0, "时间复杂度？"), (0.1, "不要结合项目")])
+    assert "时间复杂度" in question
+    assert "不要结合项目" in question
+
+
+def test_comma_before_the_second_option_still_submits_the_question():
+    question = "你更看好纯视觉方案，还是多传感器融合方案"
+    assert _submitted_questions([(0, question + "。")]) == [question]
+
+
+def test_statements_backchannels_and_orphan_constraints_stay_out_of_answer_queue():
+    for text in [
+        "我还是看好纯视觉方案。", "我更看好纯视觉还是融合目前没有结论。",
+        "你更看好纯视觉方案，我还是倾向多传感器融合方案。",
+        "你更看好纯视觉方案. 我还是倾向多传感器融合方案。",
+        "我刚才遇?到一个有趣的情况。", "你说得对？", "不要结合项目？",
+    ]:
+        assert _submitted_questions([(0, text)]) == [], text
