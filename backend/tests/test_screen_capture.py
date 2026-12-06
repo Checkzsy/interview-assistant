@@ -81,6 +81,78 @@ def test_entrypoint_runs_the_capture_worker_without_starting_the_server(monkeypa
     assert recorded == [["top_half", "640"]]
 
 
+def test_rect_capture_spawns_worker_with_absolute_geometry(monkeypatch):
+    calls = _capture_run(monkeypatch, _PAYLOAD)
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    monkeypatch.setattr(sys, "executable", r"C:\App\backend.exe")
+
+    url = capture_mod.capture_rect_data_url(10, 20, 300, 200, 900)
+
+    assert url.startswith("data:image/png;base64,")
+    assert calls[0]["args"] == [
+        r"C:\App\backend.exe",
+        "--screen-capture-worker",
+        "rect",
+        "10",
+        "20",
+        "300",
+        "200",
+        "900",
+    ]
+
+
+@pytest.mark.parametrize("rect", [(0, 0, 0, 10), (0, 0, 10, 0), (0, 0, 10001, 10), (200000, 0, 10, 10)])
+def test_rect_capture_rejects_invalid_geometry(monkeypatch, rect):
+    _capture_run(monkeypatch, _PAYLOAD)
+    with pytest.raises(ScreenCaptureError, match="截图区域无效"):
+        capture_mod.capture_rect_data_url(*rect)
+
+
+def test_worker_main_grabs_the_requested_rect(monkeypatch, capsys):
+    from services.capture import _screen_capture_worker as worker
+
+    grabbed: list[dict] = []
+
+    class _Shot:
+        rgb = b""
+        size = (100, 80)
+
+    class _Sct:
+        monitors = [None, {"left": 0, "top": 0, "width": 100, "height": 80}]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_exc):
+            return False
+
+        def grab(self, region):
+            grabbed.append(region)
+            return _Shot
+
+    fake_mss = types.ModuleType("mss")
+    fake_tools = types.ModuleType("mss.tools")
+    fake_mss.tools = fake_tools
+    fake_mss.mss = lambda: _Sct()
+    monkeypatch.setitem(sys.modules, "mss", fake_mss)
+    monkeypatch.setitem(sys.modules, "mss.tools", fake_tools)
+    monkeypatch.setattr(worker, "_encode_capture", lambda rgb, size, limit: {"data": "y", "mime": "image/png"})
+
+    worker.main(["rect", "10", "20", "300", "200", "900"])
+
+    assert grabbed == [{"left": 10, "top": 20, "width": 300, "height": 200}]
+    assert json.loads(capsys.readouterr().out) == {"data": "y", "mime": "image/png"}
+
+
+def test_worker_main_rejects_invalid_rect(capsys):
+    from services.capture import _screen_capture_worker as worker
+
+    with pytest.raises(SystemExit) as exc:
+        worker.main(["rect", "1", "2", "0", "5", "800"])
+    assert exc.value.code == 4
+    assert "invalid rect" in capsys.readouterr().err
+
+
 def test_worker_main_reads_the_region_from_its_argument_list(monkeypatch, capsys):
     from services.capture import _screen_capture_worker as worker
 

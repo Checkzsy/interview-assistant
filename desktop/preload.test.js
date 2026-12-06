@@ -85,6 +85,35 @@ test('preload forwards overlay scroll commands and removes the listener on clean
   }
 });
 
+test('preload toggles clipboard watch and forwards clipboard text with cleanup', () => {
+  const events = [];
+  const originalOn = fakeIpcRenderer.on;
+  const originalRemoveListener = fakeIpcRenderer.removeListener;
+  fakeIpcRenderer.on = (channel, handler) => events.push({ type: 'on', channel, handler });
+  fakeIpcRenderer.removeListener = (channel, handler) => events.push({ type: 'remove', channel, handler });
+  try {
+    assert.equal(typeof api.setClipboardWatch, 'function');
+    invoked.length = 0;
+    api.setClipboardWatch(true);
+    assert.equal(invoked[0], 'set-clipboard-watch');
+
+    const received = [];
+    const unsubscribe = api.onClipboardText((payload) => received.push(payload));
+    assert.equal(events[0].type, 'on');
+    assert.equal(events[0].channel, 'clipboard:text');
+    events[0].handler({}, { text: 'copied question', hash: 'abc' });
+    assert.deepEqual(received, [{ text: 'copied question', hash: 'abc' }]);
+
+    unsubscribe();
+    assert.equal(events[1].type, 'remove');
+    assert.equal(events[1].channel, 'clipboard:text');
+    assert.equal(events[1].handler, events[0].handler);
+  } finally {
+    fakeIpcRenderer.on = originalOn;
+    fakeIpcRenderer.removeListener = originalRemoveListener;
+  }
+});
+
 test('preload exposes explicit content protection setter and capture capability probe', async () => {
   assert.equal(typeof api.setContentProtection, 'function');
   assert.equal(typeof api.getCaptureCapability, 'function');

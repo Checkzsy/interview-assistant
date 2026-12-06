@@ -52,6 +52,7 @@ def _screen_region_label(region: str) -> str:
         "right_half": "主显示器右半屏",
         "top_half": "主显示器上半屏",
         "bottom_half": "主显示器下半屏",
+        "rect": "鼠标框选区域",
     }
     return labels.get(region, "主显示器左半屏")
 

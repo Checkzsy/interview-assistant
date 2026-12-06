@@ -1,5 +1,6 @@
-const { app, BrowserWindow, globalShortcut, Tray, Menu, nativeImage, ipcMain, screen } = require('electron');
+const { app, BrowserWindow, globalShortcut, Tray, Menu, nativeImage, ipcMain, screen, clipboard } = require('electron');
 const { spawn } = require('child_process');
+const { createClipboardWatcher } = require('./clipboard-watch');
 const os = require('os');
 const path = require('path');
 const http = require('http');
@@ -1274,6 +1275,29 @@ const shortcutCallbacks = {
 ipcMain.handle('hide-window', () => mainWindow?.hide());
 ipcMain.handle('minimize-window', () => mainWindow?.minimize());
 ipcMain.handle('quit-app', () => { isQuitting = true; app.quit(); });
+
+// 剪切板监听：仅在渲染进程显式开启时轮询，文本只发给主窗口，不落盘。
+let clipboardWatcher = null;
+function getClipboardWatcher() {
+  if (!clipboardWatcher) {
+    clipboardWatcher = createClipboardWatcher({
+      readText: () => clipboard.readText(),
+      onText: (payload) => {
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send('clipboard:text', payload);
+        }
+      },
+    });
+  }
+  return clipboardWatcher;
+}
+
+ipcMain.handle('set-clipboard-watch', (_event, enabled) => {
+  const watcher = getClipboardWatcher();
+  if (enabled) watcher.start();
+  else watcher.stop();
+  return { enabled: watcher.isEnabled() };
+});
 
 // ── 更新模块（新增，旁路）───────────────────────────────────────
 // 检查 GitHub Releases → 提示 → 下载 → 静默安装。纯增量，不影响启动/悬浮窗等原有逻辑。

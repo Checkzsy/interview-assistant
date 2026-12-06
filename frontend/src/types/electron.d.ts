@@ -22,6 +22,8 @@ declare global {
         captureCapability?: CaptureCapability
       }>
       getCaptureCapability?: () => Promise<CaptureCapability>
+      setClipboardWatch?: (enabled: boolean) => Promise<{ enabled: boolean }>
+      onClipboardText?: (callback: (payload: { text: string; hash: string }) => void) => (() => void)
       syncOverlayWindow?: (payload: Partial<OverlayStatePayload> & { visible?: boolean }) => Promise<{ ok: boolean; visible: boolean }>
       resizeOverlayWindow?: (payload: { width?: number; height?: number }) => Promise<{ ok: boolean; width?: number; height?: number; skipped?: boolean }>
       destroyOverlay?: () => Promise<{ ok: boolean }>

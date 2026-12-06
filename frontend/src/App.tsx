@@ -20,6 +20,7 @@ import SessionSettingsPopover from '@/components/SessionSettingsPopover'
 import KnowledgeButton from '@/components/kb/KnowledgeButton'
 import KnowledgeDrawer from '@/components/kb/KnowledgeDrawer'
 import { AppToastStack } from '@/components/app/AppToastStack'
+import ClipboardAskBanner from '@/components/ClipboardAskBanner'
 import { InitErrorScreen } from '@/components/app/InitErrorScreen'
 import { ModelPriorityDropdown } from '@/components/app/ModelPriorityDropdown'
 const ReviewMode = lazy(() => import('@/components/ReviewMode'))
@@ -64,6 +65,24 @@ export default function App() {
   const assistTranscriptCollapsed = useUiPrefsStore((s) => s.assistTranscriptCollapsed)
   const toggleAssistTranscriptCollapsed = useUiPrefsStore((s) => s.toggleAssistTranscriptCollapsed)
   useOverlayWindowSync(isRecording, appMode)
+
+  // 两次三击框选手势：偏好存本地，仅桌面客户端同步到后端鼠标钩子
+  const gestureRectEnabled = useUiPrefsStore((s) => s.gestureRectEnabled)
+  const setGestureRectEnabled = useUiPrefsStore((s) => s.setGestureRectEnabled)
+  useEffect(() => {
+    if (!window.electronAPI) return
+    let cancelled = false
+    api.setGestureRectEnabled(gestureRectEnabled).catch((error) => {
+      if (cancelled) return
+      useInterviewStore
+        .getState()
+        .pushToast(error instanceof Error ? error.message : '无法切换鼠标手势', 'error')
+      if (gestureRectEnabled) setGestureRectEnabled(false)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [gestureRectEnabled, setGestureRectEnabled])
 
   const [serverScreenLoading, setServerScreenLoading] = useState(false)
   const [sessionPopoverOpen, setSessionPopoverOpen] = useState(false)
@@ -641,6 +660,7 @@ export default function App() {
         dismissToast={dismissToast}
       />
 
+      <ClipboardAskBanner />
       <SettingsDrawer />
       <KnowledgeDrawer />
     </div>

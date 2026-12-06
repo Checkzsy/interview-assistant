@@ -122,3 +122,16 @@ test('bootstrap installs redaction and fatal logging before requiring main', () 
     '锁请求应由 singleInstance 的可注入实现持有',
   );
 });
+
+test('clipboard watch starts only through the explicit IPC toggle and posts to the main window', () => {
+  const handler = extractBracedBody(MAIN_SOURCE, "ipcMain.handle('set-clipboard-watch'");
+  assert.match(handler, /const watcher = getClipboardWatcher\(\)/, '必须复用同一个 watcher 实例');
+  assert.match(handler, /if \(enabled\) watcher\.start\(\)/, '开启时启动轮询');
+  assert.match(handler, /else watcher\.stop\(\)/, '关闭时停止轮询');
+  assert.match(MAIN_SOURCE, /readText: \(\) => clipboard\.readText\(\)/);
+  assert.match(
+    MAIN_SOURCE,
+    /mainWindow\.webContents\.send\('clipboard:text', payload\)/,
+    '剪切板文本只能投递给主窗口渲染进程',
+  );
+});

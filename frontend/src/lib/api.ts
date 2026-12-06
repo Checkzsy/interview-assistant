@@ -407,6 +407,12 @@ export const api = {
     request<{ ok: boolean; image: string }>('/api/capture-server-screen', { method: 'POST', body: '{}' }),
   askFromServerScreens: (images: string[]) =>
     request('/api/ask-from-server-screens', { method: 'POST', body: JSON.stringify({ images }) }),
+  /** 桌面端开关：两次三击后框选区域自动截图提问（仅 Windows 生效） */
+  setGestureRectEnabled: (enabled: boolean) =>
+    request<{ ok: boolean; enabled: boolean }>('/api/gesture', {
+      method: 'POST',
+      body: JSON.stringify({ enabled }),
+    }),
   getSttStatus: () => request<SttStatusPayload>('/api/stt/status'),
   checkModelsHealth: () => request('/api/models/health', { method: 'POST' }),
   /** 当前各模型健康状态（检测中/可用/不可用） */

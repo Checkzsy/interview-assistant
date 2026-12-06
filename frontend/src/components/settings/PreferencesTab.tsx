@@ -3,6 +3,8 @@ import {
   AlertTriangle,
   Palette,
   LayoutGrid,
+  ClipboardPaste,
+  MousePointer2,
   AlignVerticalSpaceAround,
   Monitor,
   PenLine,
@@ -106,6 +108,10 @@ export default function PreferencesTab() {
   const setOverlayPromptMaxWidth = useUiPrefsStore((s) => s.setInterviewOverlayPromptMaxWidth)
   const setOverlayPromptAutoFollow = useUiPrefsStore((s) => s.setInterviewOverlayPromptAutoFollow)
   const setOverlayMaxLines = useUiPrefsStore((s) => s.setInterviewOverlayMaxLines)
+  const clipboardAskEnabled = useUiPrefsStore((s) => s.clipboardAskEnabled)
+  const setClipboardAskEnabled = useUiPrefsStore((s) => s.setClipboardAskEnabled)
+  const gestureRectEnabled = useUiPrefsStore((s) => s.gestureRectEnabled)
+  const setGestureRectEnabled = useUiPrefsStore((s) => s.setGestureRectEnabled)
   const shortcuts = useShortcutsStore((s) => s.shortcuts)
 
   const [scrollBottomPx, setScrollBottomPx] = useState(40)
@@ -295,6 +301,70 @@ export default function PreferencesTab() {
             当前：{config?.assist_high_churn_short_answer ? '简短回答' : '详细回答'}
           </p>
         </Field>
+      </Section>
+
+      <Section title="剪切板提问" icon={<ClipboardPaste className="w-3.5 h-3.5" />} keywords="剪切板 剪贴板 复制 粘贴 提问 clipboard paste">
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0">
+            <span className="text-xs font-medium text-text-primary">监听剪切板</span>
+            <p className="mt-1 text-[10px] leading-relaxed text-text-secondary">
+              复制文字后，主窗口会弹出预览；只有点击「提问」才会提交，不会自动发送，也不会保存到磁盘。
+            </p>
+          </div>
+          {window.electronAPI?.setClipboardWatch && (
+            <button
+              type="button"
+              role="switch"
+              aria-checked={clipboardAskEnabled}
+              aria-label="监听剪切板"
+              onClick={() => setClipboardAskEnabled(!clipboardAskEnabled)}
+              className={`relative flex-shrink-0 w-8 h-4.5 rounded-full transition-colors ${
+                clipboardAskEnabled ? 'bg-accent-green' : 'bg-bg-hover'
+              }`}
+            >
+              <span
+                className={`absolute top-0.5 w-3.5 h-3.5 rounded-full bg-white transition-all ${
+                  clipboardAskEnabled ? 'left-[18px]' : 'left-0.5'
+                }`}
+              />
+            </button>
+          )}
+        </div>
+        {!window.electronAPI?.setClipboardWatch && (
+          <p className="mt-1 text-[10px] text-text-muted">浏览器模式不支持剪切板监听，需使用桌面客户端。</p>
+        )}
+      </Section>
+
+      <Section title="鼠标手势" icon={<MousePointer2 className="w-3.5 h-3.5" />} keywords="鼠标 手势 三击 框选 截图 区域 gesture mouse rect">
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0">
+            <span className="text-xs font-medium text-text-primary">两次三击框选提问</span>
+            <p className="mt-1 text-[10px] leading-relaxed text-text-secondary">
+              在任意位置连续三击两次，自动截取两次三击之间的矩形区域并提交识图回答。只监听点击、不拦截也不抢焦点；默认关闭，仅 Windows 生效。
+            </p>
+          </div>
+          {window.electronAPI && (
+            <button
+              type="button"
+              role="switch"
+              aria-checked={gestureRectEnabled}
+              aria-label="两次三击框选提问"
+              onClick={() => setGestureRectEnabled(!gestureRectEnabled)}
+              className={`relative flex-shrink-0 w-8 h-4.5 rounded-full transition-colors ${
+                gestureRectEnabled ? 'bg-accent-green' : 'bg-bg-hover'
+              }`}
+            >
+              <span
+                className={`absolute top-0.5 w-3.5 h-3.5 rounded-full bg-white transition-all ${
+                  gestureRectEnabled ? 'left-[18px]' : 'left-0.5'
+                }`}
+              />
+            </button>
+          )}
+        </div>
+        {!window.electronAPI && (
+          <p className="mt-1 text-[10px] text-text-muted">鼠标手势仅在桌面客户端可用。</p>
+        )}
       </Section>
 
       {/* ── 2. 悬浮提示窗（含截图区域、笔试模式） ── */}
