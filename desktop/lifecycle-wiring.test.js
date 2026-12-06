@@ -45,6 +45,11 @@ test('all occupied candidate ports fails startup instead of guessing a free port
   assert.ok(nullCheck !== -1 && nullCheck > portIndex, '端口解析后必须显式处理 null');
   assert.ok(startIndex > nullCheck, 'null 端口不得继续启动后端');
   assert.match(body.slice(nullCheck, startIndex), /failStartup|return;/, 'null 端口应走失败退出');
+  assert.match(
+    body,
+    /probeHost: RUNTIME_PATHS\.isPackaged \? '0\.0\.0\.0' : '127\.0\.0\.1'/,
+    '端口探测必须与后端实际监听地址一致（打包版 0.0.0.0）',
+  );
 });
 
 test('readiness accepts only the captured child stdout marker, not /api/options', () => {

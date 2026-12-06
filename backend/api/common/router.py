@@ -1,4 +1,3 @@
-import socket
 import threading
 import time
 from pathlib import Path
@@ -17,6 +16,7 @@ from core.config import (
     normalize_llm_max_tokens, normalize_llm_temperature,
 )
 from core.env import env_int
+from core.net_info import resolve_lan_ip
 from services.audio import AudioCapture
 from services.stt import get_stt_engine
 from services.stt.engines import STTEngine
@@ -485,10 +485,7 @@ async def api_network_info(request: Request):
     token 的 URL,自身就拒绝访问,从而避免凭证泄露。
     """
     try:
-        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        s.connect(("8.8.8.8", 80))
-        ip = s.getsockname()[0]
-        s.close()
+        ip = resolve_lan_ip()
     except Exception:
         ip = "127.0.0.1"
     # Read PORT from env (set by start.py), fallback to 18080

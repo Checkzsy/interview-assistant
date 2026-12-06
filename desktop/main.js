@@ -1565,7 +1565,10 @@ app.whenReady().then(async () => {
   }
   createAppMenu();
   // 解析可用端口后再启动后端，避免撞上被保留/占用的端口导致后端起不来。
-  PORT = await resolveServerPort(18080, { envPort: process.env.PORT });
+  PORT = await resolveServerPort(18080, {
+    envPort: process.env.PORT,
+    probeHost: RUNTIME_PATHS.isPackaged ? '0.0.0.0' : '127.0.0.1',
+  });
   if (PORT === null) {
     // 所有候选端口都被占用：不返回假空闲端口，也不去动占用者，直接安全退出。
     failStartup('all candidate ports are occupied');
