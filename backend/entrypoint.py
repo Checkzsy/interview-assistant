@@ -18,9 +18,12 @@ def main() -> None:
     from core import server_runner
 
     port = int(os.environ.get("PORT", "18080"))
+    # 桌面端打包版通过 IA_BIND_HOST 打开局域网监听（手机扫码访问），
+    # 缺省仍只监听环回，避免源码/测试环境无意暴露。
+    host = os.environ.get("IA_BIND_HOST", "").strip() or "127.0.0.1"
     access_log = os.environ.get("IA_ACCESS_LOG", "1").strip().lower() not in ("0", "false", "no")
     server_runner.run_managed(
-        host="127.0.0.1",
+        host=host,
         port=port,
         access_log=access_log,
     )

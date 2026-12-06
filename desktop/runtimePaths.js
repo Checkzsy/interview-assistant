@@ -34,6 +34,11 @@ function buildBackendEnvironment(runtimePaths, baseEnvironment = {}) {
     env.IA_DATA_DIR = runtimePaths.dataDir
     env.IA_CONFIG_PATH = runtimePaths.configPath
     env.IA_FRONTEND_DIST = runtimePaths.frontendDist
+    // 打包版允许手机扫码访问：监听局域网，同时强制开启鉴权。
+    // 用户环境里的 IA_AUTH_DISABLE 不能把局域网变成无鉴权服务。
+    env.IA_BIND_HOST = '0.0.0.0'
+    env.IA_AUTH_ENABLE = '1'
+    delete env.IA_AUTH_DISABLE
   }
   return env
 }
@@ -80,6 +85,9 @@ function parseExplicitPort(explicit) {
 // 由启动路径报告「端口被占用」并安全退出 —— 绝不返回假空闲端口。
 async function resolveServerPort(preferred = DEFAULT_SERVER_PORT, opts = {}) {
   const probe = opts.probe || probePort
+  // 探测地址必须与后端实际监听地址一致：打包版监听 0.0.0.0，
+  // 只按 127.0.0.1 探测会漏掉占用局域网地址的同端口进程。
+  const probeHost = opts.probeHost || '127.0.0.1'
   const explicit = parseExplicitPort(opts.envPort)
   const candidates = []
   if (explicit !== null) candidates.push(explicit)
@@ -91,7 +99,7 @@ async function resolveServerPort(preferred = DEFAULT_SERVER_PORT, opts = {}) {
     candidates.push(port)
   }
   for (const port of candidates) {
-    const usable = await probe(port)
+    const usable = await probe(port, probeHost)
     if (usable) return port
   }
   return null

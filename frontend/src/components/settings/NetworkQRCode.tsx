@@ -51,6 +51,7 @@ export default function NetworkQRCode() {
         {qrSrc && <img src={qrSrc} alt="QR Code" className="rounded-lg" width={160} height={160} />}
         <p className="text-[11px] text-accent-blue break-all text-center select-all">{networkUrl}</p>
         <p className="text-[10px] text-text-muted text-center">手机和电脑需在同一 WiFi 下，音频在电脑端采集</p>
+        <p className="text-[10px] text-text-muted text-center">若手机打不开，请在系统防火墙中允许本应用</p>
       </div>
     </GradientCard>
   )

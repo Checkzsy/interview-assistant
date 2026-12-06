@@ -12,6 +12,7 @@
 - [ ] Windows Release workflow 成功完成，GitHub Release 中存在且只有一个本次构建的 `.exe`。
 - [ ] Release workflow 的“Validate published update metadata against the installer”步骤通过；该步骤会用 EXE 实际字节重算 `latest.yml` 的 sha512 和 blockmap 每块校验。失败即不得发布。
 - [ ] Release workflow 的“Smoke-test packaged backend managed startup”步骤通过；该步骤在父进程持续持有 stdin 的前提下启动打包后的 `backend.exe`，要求它在 stdout 上于 35 秒内输出本次启动的就绪标记（比桌面端 40 秒就绪超时更严格）、就绪后仍持续运行，并在 stdin 关闭后以 0 退出。该门禁覆盖「就绪超时」这类会让用户看到「应用无法启动」的故障；它不验证 lifespan 优雅收尾，也不替代真实安装升级验收。失败即不得发布。
+- [ ] Release workflow 的“Smoke-test packaged backend managed startup”步骤同时验证局域网可达性：打包后的 `backend.exe` 以 `IA_BIND_HOST=0.0.0.0`、`IA_AUTH_ENABLE=1` 启动，`/api/network-info` 必须返回手机可访问的地址，且用该地址免 token 请求必须返回 401。它证明「手机同 WiFi 打不开二维码地址」不会再次漏出；不验证手机端真实浏览器与防火墙放行。
 - [ ] Release workflow 的“Smoke-test packaged backend screenshot worker”步骤通过；该步骤用 `--screen-capture-worker` 启动打包后的 `backend.exe`，要求它在有限时间内以 worker 模式退出并输出图像 JSON（无显示器的 runner 允许以 “no monitor” 退出 3）。打包后没有独立 python 解释器，若 worker 分发缺失，子进程会改为启动服务并卡住，此步骤会超时失败。失败即不得发布。
 - [ ] Release 同时包含同名 `.exe.blockmap` 与 `latest.yml`；缺任一文件时客户端只能全量下载，甚至看不到更新。
 - [ ] workflow 日志中“Stage the bundled whisper-base model”“Smoke-test the bundled model offline”“Verify the installer contains the whisper model”三步均为成功；任一步失败都不应发布。
@@ -32,6 +33,7 @@
 7. [ ] 确认此前的 `shortcuts.json` 和应用配置仍存在，快捷键设置仍然生效。
 8. [ ] 确认安装过程没有要求管理员权限；若环境策略导致提示，记录实际结果。
 9. [ ] 确认内置 Whisper 模型可用：设置 → 语音 → 点击“保存并测试”，应返回转写文本，且测试机 `~/.cache/huggingface/hub` 中不存在 `models--Systran--faster-whisper-base`。
+10. [ ] 手机与电脑连同一 WiFi，打开设置页二维码地址，页面应能加载。首次启动若 Windows 防火墙询问，选择允许「专用网络」。此步骤只验证局域网绑定与鉴权；手机端不采集音频（音频仍在电脑端）。
 
 ## 换安装位置验证（静默安装关闭）
 
