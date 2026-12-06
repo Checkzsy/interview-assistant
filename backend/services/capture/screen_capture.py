@@ -42,30 +42,16 @@ def _capture_payload_to_data_url(raw: str) -> str:
     return f"data:{mime};base64,{data}"
 
 
-def capture_primary_region_data_url(region: str = "left_half", max_long_edge: int = 1600) -> str:
-    """
-    在子进程内截取主显示器指定区域，返回 data:image/png;base64,...
-    region: full | left_half | right_half | top_half | bottom_half
-    - Windows: CREATE_NO_WINDOW，不弹出控制台
-    - 与主进程分离 session，降低终端/IDE 因本进程图形调用被抢焦点的概率
-    """
-    valid = ("full", "left_half", "right_half", "top_half", "bottom_half")
-    region = (region or "left_half").strip()
-    if region not in valid:
-        region = "left_half"
-    try:
-        max_long_edge = max(0, min(4000, int(max_long_edge or 0)))
-    except (TypeError, ValueError):
-        max_long_edge = 1600
-
+def _run_worker(parts: list[str]) -> str:
+    """启动截屏子进程并返回 stdout；parts 追加在 worker 模式标记之后。"""
     if getattr(sys, "frozen", False):
         # 打包后没有独立 python 解释器，.py 也不会落盘：让 backend.exe 以 worker 模式再启动自己
-        args = [sys.executable, "--screen-capture-worker", region, str(max_long_edge)]
+        args = [sys.executable, "--screen-capture-worker", *parts]
     else:
         worker = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_screen_capture_worker.py")
         if not os.path.isfile(worker):
             raise ScreenCaptureError("截屏子进程脚本缺失")
-        args = [sys.executable, worker, region, str(max_long_edge)]
+        args = [sys.executable, worker, *parts]
 
     kwargs: dict = {
         "args": args,
@@ -100,7 +86,44 @@ def capture_primary_region_data_url(region: str = "left_half", max_long_edge: in
     raw = (proc.stdout or b"").decode("ascii", errors="strict").strip()
     if len(raw) < 100:
         raise ScreenCaptureError("截屏数据异常")
-    return _capture_payload_to_data_url(raw)
+    return raw
+
+
+def _clamp_edge(max_long_edge) -> int:
+    try:
+        return max(0, min(4000, int(max_long_edge or 0)))
+    except (TypeError, ValueError):
+        return 1600
+
+
+def capture_primary_region_data_url(region: str = "left_half", max_long_edge: int = 1600) -> str:
+    """
+    在子进程内截取主显示器指定区域，返回 data:image/png;base64,...
+    region: full | left_half | right_half | top_half | bottom_half
+    - Windows: CREATE_NO_WINDOW，不弹出控制台
+    - 与主进程分离 session，降低终端/IDE 因本进程图形调用被抢焦点的概率
+    """
+    valid = ("full", "left_half", "right_half", "top_half", "bottom_half")
+    region = (region or "left_half").strip()
+    if region not in valid:
+        region = "left_half"
+    max_long_edge = _clamp_edge(max_long_edge)
+    return _capture_payload_to_data_url(_run_worker([region, str(max_long_edge)]))
+
+
+def capture_rect_data_url(x: int, y: int, width: int, height: int, max_long_edge: int = 1600) -> str:
+    """截取屏幕绝对坐标矩形；坐标来自全局鼠标钩子（物理像素）。"""
+    try:
+        x, y, width, height = int(x), int(y), int(width), int(height)
+    except (TypeError, ValueError) as e:
+        raise ScreenCaptureError("截图区域无效") from e
+    if width < 1 or height < 1 or width > 10000 or height > 10000:
+        raise ScreenCaptureError("截图区域无效")
+    if abs(x) > 100000 or abs(y) > 100000:
+        raise ScreenCaptureError("截图区域无效")
+    return _capture_payload_to_data_url(
+        _run_worker(["rect", str(x), str(y), str(width), str(height), str(_clamp_edge(max_long_edge))])
+    )
 
 
 def capture_primary_left_half_data_url() -> str:

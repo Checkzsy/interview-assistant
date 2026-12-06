@@ -1,5 +1,6 @@
 """独立子进程内截屏，避免在主进程/终端线程上触发图形栈；Windows 下父进程用 CREATE_NO_WINDOW 启动，无控制台窗口。
-支持区域：full, left_half, right_half, top_half, bottom_half（通过 argv[1] 传入）。"""
+支持区域：full, left_half, right_half, top_half, bottom_half（通过 argv[1] 传入）；
+rect 模式追加绝对坐标 x y w h（argv[2..5]）与最大长边（argv[6]）。"""
 from __future__ import annotations
 
 import base64
@@ -88,10 +89,25 @@ def main(argv: list[str] | None = None) -> None:
         print("mss missing", file=sys.stderr)
         sys.exit(2)
     region_kind = (args[0] or "left_half").strip() if args else "left_half"
-    if region_kind not in ("full", "left_half", "right_half", "top_half", "bottom_half"):
+    rect = None
+    if region_kind == "rect":
+        try:
+            x, y, w, h = (int(args[i]) for i in range(1, 5))
+        except (IndexError, TypeError, ValueError):
+            print("invalid rect", file=sys.stderr)
+            sys.exit(4)
+        if w <= 0 or h <= 0:
+            print("invalid rect", file=sys.stderr)
+            sys.exit(4)
+        rect = {"left": x, "top": y, "width": w, "height": h}
+        edge_index = 5
+    elif region_kind not in ("full", "left_half", "right_half", "top_half", "bottom_half"):
         region_kind = "left_half"
+        edge_index = 1
+    else:
+        edge_index = 1
     try:
-        max_long_edge = int(args[1]) if len(args) > 1 else 1600
+        max_long_edge = int(args[edge_index]) if len(args) > edge_index else 1600
     except (TypeError, ValueError):
         max_long_edge = 1600
     try:
@@ -100,7 +116,7 @@ def main(argv: list[str] | None = None) -> None:
                 print("no monitor", file=sys.stderr)
                 sys.exit(3)
             mon = sct.monitors[1]
-            region = _region_for_monitor(mon, region_kind)
+            region = rect if rect is not None else _region_for_monitor(mon, region_kind)
             shot = sct.grab(region)
             payload = _encode_capture(shot.rgb, shot.size, max_long_edge)
     except Exception as e:

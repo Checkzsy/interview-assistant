@@ -271,6 +271,13 @@ export function useInterviewWS(active = true) {
         s.setLastWSError((msg.message as string) || '未知错误')
         setTimeout(() => useInterviewStore.getState().setLastWSError(null), 5000)
         break
+      case 'gesture_rect': {
+        const message = (msg.message as string) || ''
+        if (message) {
+          useInterviewStore.getState().pushToast(message, msg.ok ? 'success' : 'error')
+        }
+        break
+      }
       case 'kb_hits':
         useKbStore.getState().appendHits({
           qa_id: msg.qa_id as string,

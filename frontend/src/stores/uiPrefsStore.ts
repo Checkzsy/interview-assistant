@@ -22,6 +22,8 @@ const ANSWER_LAYOUT_KEY = 'ia_answer_panel_layout'
 const ASSIST_SPLIT_KEY = 'ia_assist_split_pct'
 const ASSIST_TRANSCRIPT_COLLAPSED_KEY = 'ia_assist_transcript_collapsed'
 const APP_MODE_KEY = 'ia_app_mode'
+const CLIPBOARD_ASK_KEY = 'ia_clipboard_ask_enabled'
+const GESTURE_RECT_KEY = 'ia_gesture_rect_enabled'
 
 export type AppMode = 'assist' | 'review' | 'mock-interview' | 'knowledge' | 'resume-opt' | 'job-tracker'
 export type JobTrackerDeepLink = {
@@ -42,6 +44,8 @@ export const __UI_PREFS_TEST_KEYS = {
   overlayPromptMaxWidth: INTERVIEW_OVERLAY_STORAGE_KEYS.promptMaxWidth,
   overlayPromptAutoFollow: INTERVIEW_OVERLAY_STORAGE_KEYS.promptAutoFollow,
   overlayMaxLines: INTERVIEW_OVERLAY_STORAGE_KEYS.maxLines,
+  clipboardAskEnabled: CLIPBOARD_ASK_KEY,
+  gestureRectEnabled: GESTURE_RECT_KEY,
 }
 
 const APP_MODE_VALUES: ReadonlySet<AppMode> = new Set([
@@ -251,6 +255,22 @@ function readAssistTranscriptCollapsed(): boolean {
   }
 }
 
+function readClipboardAskEnabled(): boolean {
+  try {
+    return localStorage.getItem(CLIPBOARD_ASK_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
+function readGestureRectEnabled(): boolean {
+  try {
+    return localStorage.getItem(GESTURE_RECT_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
 function persistOverlayPref(key: string, value: string) {
   try {
     localStorage.setItem(key, value)
@@ -282,6 +302,10 @@ interface UiPrefsState {
   colorScheme: ColorSchemeId
   assistSplitPct: number
   assistTranscriptCollapsed: boolean
+  clipboardAskEnabled: boolean
+  setClipboardAskEnabled: (enabled: boolean) => void
+  gestureRectEnabled: boolean
+  setGestureRectEnabled: (enabled: boolean) => void
 
   interviewOverlayEnabled: boolean
   interviewOverlayOpacity: number
@@ -339,6 +363,8 @@ export const useUiPrefsStore = create<UiPrefsState>((set) => ({
   colorScheme: readStoredColorScheme(),
   assistSplitPct: readAssistSplitPct(),
   assistTranscriptCollapsed: readAssistTranscriptCollapsed(),
+  clipboardAskEnabled: readClipboardAskEnabled(),
+  gestureRectEnabled: readGestureRectEnabled(),
 
   interviewOverlayEnabled: readOverlayEnabled(),
   interviewOverlayOpacity: readOverlayOpacity(),
@@ -382,6 +408,22 @@ export const useUiPrefsStore = create<UiPrefsState>((set) => ({
       /* ignore */
     }
     set((state) => (state.assistSplitPct === next ? state : { assistSplitPct: next }))
+  },
+  setClipboardAskEnabled: (enabled) => {
+    try {
+      localStorage.setItem(CLIPBOARD_ASK_KEY, enabled ? '1' : '0')
+    } catch {
+      /* ignore */
+    }
+    set((state) => (state.clipboardAskEnabled === enabled ? state : { clipboardAskEnabled: enabled }))
+  },
+  setGestureRectEnabled: (enabled) => {
+    try {
+      localStorage.setItem(GESTURE_RECT_KEY, enabled ? '1' : '0')
+    } catch {
+      /* ignore */
+    }
+    set((state) => (state.gestureRectEnabled === enabled ? state : { gestureRectEnabled: enabled }))
   },
   setAssistTranscriptCollapsed: (collapsed) => {
     try {

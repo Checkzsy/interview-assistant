@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import QRCode from 'qrcode'
 
@@ -51,6 +51,21 @@ describe('NetworkQRCode', () => {
       })
     })
     expect(screen.getByRole('img', { name: 'QR Code' })).toHaveAttribute('src', 'data:image/png;base64,qr')
+  })
+
+  it('switches the QR target between the full app and the answer-only view', async () => {
+    const json = vi.fn().mockResolvedValue({ url: 'http://192.168.31.99:18080/?t=abc' })
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ json }))
+
+    render(<NetworkQRCode />)
+    expect(await screen.findByText('http://192.168.31.99:18080/?t=abc')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '答题视图' }))
+    expect(await screen.findByText('http://192.168.31.99:18080/?t=abc&view=answer')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '答题视图' })).toHaveAttribute('aria-pressed', 'true')
+
+    fireEvent.click(screen.getByRole('button', { name: '完整界面' }))
+    expect(await screen.findByText('http://192.168.31.99:18080/?t=abc')).toBeInTheDocument()
   })
 
   it('stops processing network info when unmounted before fetch resolves', async () => {

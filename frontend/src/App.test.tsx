@@ -13,6 +13,7 @@ const apiMock = vi.hoisted(() => ({
   kbStatus: vi.fn(),
   updateConfig: vi.fn(),
   askFromServerScreen: vi.fn(),
+  setGestureRectEnabled: vi.fn(() => Promise.resolve({ ok: true, enabled: false })),
 }))
 
 function deferred<T>() {
@@ -388,7 +389,7 @@ describe('Window control buttons', () => {
       isPaused: false,
       wsConnected: true,
     } as any)
-    useUiPrefsStore.setState({ appMode: 'assist' })
+    useUiPrefsStore.setState({ appMode: 'assist', gestureRectEnabled: false })
     apiMock.getConfig.mockResolvedValue({
       models: [{ name: 'demo', supports_vision: false }],
       active_model: 0,
@@ -429,6 +430,7 @@ describe('Window control buttons', () => {
 
     expect(screen.queryByRole('button', { name: '最小化窗口' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: '退出应用' })).not.toBeInTheDocument()
+    expect(apiMock.setGestureRectEnabled).not.toHaveBeenCalled()
   })
 
   it('shows minimize and quit buttons when electronAPI is present', async () => {
@@ -471,6 +473,38 @@ describe('Window control buttons', () => {
 
     expect(quitSpy).toHaveBeenCalledTimes(1)
     expect(minimizeSpy).not.toHaveBeenCalled()
+  })
+
+  it('syncs gesture rect preference to the backend on desktop', async () => {
+    window.electronAPI = {
+      minimizeWindow: minimizeSpy,
+      quitApp: quitSpy,
+    } as any
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(apiMock.setGestureRectEnabled).toHaveBeenCalledWith(false)
+    })
+  })
+
+  it('reverts gesture preference and toasts when the backend rejects it', async () => {
+    window.electronAPI = {
+      minimizeWindow: minimizeSpy,
+      quitApp: quitSpy,
+    } as any
+    useUiPrefsStore.setState({ gestureRectEnabled: true })
+    apiMock.setGestureRectEnabled.mockRejectedValueOnce(new Error('鼠标手势不可用'))
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(apiMock.setGestureRectEnabled).toHaveBeenNthCalledWith(1, true)
+    })
+    await waitFor(() => {
+      expect(useUiPrefsStore.getState().gestureRectEnabled).toBe(false)
+    })
+    expect(await screen.findByText('鼠标手势不可用')).toBeInTheDocument()
   })
 })
 

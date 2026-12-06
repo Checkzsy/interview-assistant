@@ -300,4 +300,17 @@ describe('PreferencesTab', () => {
     })
     expect(screen.getByText(/可能反而引起注意/)).toBeInTheDocument()
   })
+
+  it('offers the off-by-default triple-click rectangle gesture on desktop', () => {
+    ;(window as unknown as { electronAPI: unknown }).electronAPI = {}
+    useUiPrefsStore.setState({ gestureRectEnabled: false })
+
+    render(<PreferencesTab />)
+    const toggle = screen.getByRole('switch', { name: '两次三击框选提问' })
+    expect(toggle).toHaveAttribute('aria-checked', 'false')
+
+    fireEvent.click(toggle)
+
+    expect(useUiPrefsStore.getState().gestureRectEnabled).toBe(true)
+  })
 })

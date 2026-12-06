@@ -13,6 +13,12 @@ contextBridge.exposeInMainWorld('electronAPI', {
   setContentProtection: (enabled) => ipcRenderer.invoke('set-content-protection', enabled),
   getWindowState: () => ipcRenderer.invoke('get-window-state'),
   getCaptureCapability: () => ipcRenderer.invoke('get-capture-capability'),
+  setClipboardWatch: (enabled) => ipcRenderer.invoke('set-clipboard-watch', Boolean(enabled)),
+  onClipboardText: (listener) => {
+    const wrapped = (_event, payload) => listener(payload);
+    ipcRenderer.on('clipboard:text', wrapped);
+    return () => ipcRenderer.removeListener('clipboard:text', wrapped);
+  },
   syncOverlayWindow: (payload) => ipcRenderer.invoke('sync-overlay-window', payload),
   resizeOverlayWindow: (payload) => ipcRenderer.invoke('resize-overlay-window', payload),
   destroyOverlay: () => ipcRenderer.invoke('destroy-overlay'),

@@ -42,6 +42,10 @@ class ServerScreenQuestion(BaseModel):
     override_think_mode: Optional[bool] = None
 
 
+class GestureSetting(BaseModel):
+    enabled: bool
+
+
 @router.post("/start")
 async def api_start(body: dict):
     from .exam_test import is_exam_preflight_running
@@ -191,6 +195,43 @@ async def api_ask_from_server_screen(body: Optional[ServerScreenQuestion] = None
     if not queued:
         raise HTTPException(503, "没有可用的识图模型，请检查启用状态与 API Key")
     return {"ok": True}
+
+
+def _submit_rect_answer(rect: dict) -> dict:
+    """手势矩形截图 → 识图答题；在网络线程外同步执行，返回给 WS 反馈。"""
+    from services.llm import has_vision_model
+    from services.capture import ScreenCaptureError, capture_rect_data_url
+
+    if not has_vision_model():
+        return {"ok": False, "message": "请至少配置一个支持识图且已填写 API Key 的模型"}
+    try:
+        data_url = capture_rect_data_url(rect["x"], rect["y"], rect["width"], rect["height"])
+    except ScreenCaptureError as e:
+        return {"ok": False, "message": str(e)}
+    cfg = get_config()
+    text = prompt_server_screen_code(cfg.language, "rect")
+    meta = {"origin": "gesture_rect", "rect": dict(rect)}
+    task = (text, data_url, True, "server_screen_rect", meta)
+    if pick_model_index(task, set()) is None:
+        return {"ok": False, "message": "没有可用的识图模型，请检查启用状态与 API Key"}
+    if not bool(getattr(cfg, "written_exam_mode", False)):
+        cancel_answer_work(reset_session_data=False)
+    if not submit_answer_task(task):
+        return {"ok": False, "message": "没有可用的识图模型，请检查启用状态与 API Key"}
+    return {"ok": True, "message": "已按手势区域提问"}
+
+
+@router.post("/gesture")
+async def api_gesture(body: GestureSetting):
+    from api.realtime.ws import broadcast
+    from services.gesture import gesture_service
+
+    if body.enabled:
+        gesture_service.configure(submit=_submit_rect_answer, broadcast=broadcast)
+    ok = gesture_service.set_enabled(body.enabled)
+    if body.enabled and not ok:
+        raise HTTPException(503, f"无法启用鼠标手势: {gesture_service.error}")
+    return {"ok": True, "enabled": gesture_service.enabled}
 
 
 @router.post("/capture-server-screen")

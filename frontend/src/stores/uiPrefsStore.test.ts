@@ -153,3 +153,45 @@ describe('uiPrefsStore overlay state sync', () => {
     expect(localStorage.getItem(__UI_PREFS_TEST_KEYS.overlayOpacity)).toBeNull()
   })
 })
+
+describe('uiPrefsStore clipboard question preference', () => {
+  beforeEach(() => {
+    localStorage.clear()
+    useUiPrefsStore.setState({ clipboardAskEnabled: false })
+  })
+
+  it('is off by default', () => {
+    expect(useUiPrefsStore.getState().clipboardAskEnabled).toBe(false)
+  })
+
+  it('persists the opt-in and the opt-out', () => {
+    useUiPrefsStore.getState().setClipboardAskEnabled(true)
+    expect(useUiPrefsStore.getState().clipboardAskEnabled).toBe(true)
+    expect(localStorage.getItem(__UI_PREFS_TEST_KEYS.clipboardAskEnabled)).toBe('1')
+
+    useUiPrefsStore.getState().setClipboardAskEnabled(false)
+    expect(useUiPrefsStore.getState().clipboardAskEnabled).toBe(false)
+    expect(localStorage.getItem(__UI_PREFS_TEST_KEYS.clipboardAskEnabled)).toBe('0')
+  })
+})
+
+describe('uiPrefsStore gesture rect preference', () => {
+  beforeEach(() => {
+    localStorage.clear()
+    useUiPrefsStore.setState({ gestureRectEnabled: false })
+  })
+
+  it('is off by default', () => {
+    expect(useUiPrefsStore.getState().gestureRectEnabled).toBe(false)
+  })
+
+  it('persists the opt-in and the opt-out', () => {
+    useUiPrefsStore.getState().setGestureRectEnabled(true)
+    expect(useUiPrefsStore.getState().gestureRectEnabled).toBe(true)
+    expect(localStorage.getItem(__UI_PREFS_TEST_KEYS.gestureRectEnabled)).toBe('1')
+
+    useUiPrefsStore.getState().setGestureRectEnabled(false)
+    expect(useUiPrefsStore.getState().gestureRectEnabled).toBe(false)
+    expect(localStorage.getItem(__UI_PREFS_TEST_KEYS.gestureRectEnabled)).toBe('0')
+  })
+})

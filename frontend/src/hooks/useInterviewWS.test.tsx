@@ -461,4 +461,17 @@ describe('useInterviewWS', () => {
     expect(applied.revision).toBe(9)
     expect(applied.states[0].progress).toBe(90)
   })
+
+  it('surfaces rectangle-gesture results as toasts', () => {
+    render(<Harness />)
+    const ws = FakeWebSocket.instances[0]
+
+    act(() => {
+      ws.emitOpen()
+      ws.emitMessage({ type: 'gesture_rect', ok: false, message: '没有可用的识图模型' })
+    })
+
+    const toasts = useInterviewStore.getState().toasts
+    expect(toasts.some((t) => t.message === '没有可用的识图模型' && t.level === 'error')).toBe(true)
+  })
 })
