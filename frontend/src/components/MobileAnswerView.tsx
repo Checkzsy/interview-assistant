@@ -17,14 +17,29 @@ export default function MobileAnswerView() {
   const wsConnected = useInterviewStore((s) => s.wsConnected)
   const colorScheme = useUiPrefsStore((s) => s.colorScheme)
   const bottomRef = useRef<HTMLDivElement>(null)
+  const followRef = useRef(true)
 
   const latest = qaPairs.length > 0 ? qaPairs[qaPairs.length - 1] : null
   const answer = latest?.answer ?? ''
   const streaming = latest?.status === 'streaming'
 
   useEffect(() => {
+    const onScroll = () => {
+      const doc = document.documentElement
+      followRef.current = doc.scrollHeight - window.innerHeight - window.scrollY <= 80
+    }
+    window.addEventListener('scroll', onScroll, { passive: true })
+    return () => window.removeEventListener('scroll', onScroll)
+  }, [])
+
+  useEffect(() => {
+    followRef.current = true
     bottomRef.current?.scrollIntoView?.({ block: 'end' })
-  }, [answer, latest?.id])
+  }, [latest?.id])
+
+  useEffect(() => {
+    if (followRef.current) bottomRef.current?.scrollIntoView?.({ block: 'end' })
+  }, [answer])
 
   return (
     <div data-testid="mobile-answer-view" className="min-h-dvh bg-bg-primary text-text-primary">
