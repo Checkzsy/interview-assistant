@@ -217,6 +217,15 @@ export function useInterviewWS(active = true) {
       case 'stt_status':
         s.setSttStatus((msg.loaded as boolean) ?? false, (msg.loading as boolean) ?? false, msg.provider as string | undefined)
         break
+      case 'mic_device_lost':
+        s.pushToast('麦克风已断开或失联，正在尝试自动恢复', 'warn', 5000)
+        break
+      case 'mic_device_recovered':
+        s.pushToast('麦克风已自动恢复，录音继续', 'success', 4000)
+        break
+      case 'mic_device_failed':
+        s.pushToast('麦克风自动恢复失败，请检查设备连接后重新选择设备', 'error', 8000)
+        break
       case 'candidate_asr_status':
         s.setCandidateSttStatus(
           (msg.loaded as boolean) ?? false,

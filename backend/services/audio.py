@@ -180,6 +180,12 @@ class AudioCapture:
     MAX_QUEUE_CHUNK_SAMPLES = BLOCK_SIZE * 4
     MIN_LOOPBACK_QUEUE_CHUNK_SAMPLES = 640
 
+    # Mic watchdog constants
+    MIC_WATCHDOG_POLL_SECONDS = 2.0
+    MIC_WATCHDOG_REOPEN_POLL_SECONDS = 2.0
+    MIC_WATCHDOG_STALE_SECONDS = 10.0
+    MIC_WATCHDOG_MAX_OPEN_FAILURES = 3
+
     # AGC constants
     AGC_NOISE_GATE = 0.003
     AGC_TARGET     = 0.25
@@ -207,6 +213,15 @@ class AudioCapture:
         self._max_queue_chunk_samples = 0
         self._last_queue_chunk_samples = 0
         self._seen_soundcard_warning_messages: set[str] = set()
+        # Mic watchdog (self-heal on device hotplug/unplug; sounddevice path only)
+        self._monotonic = time.monotonic
+        self._on_device_event: Optional[Callable[[dict], None]] = None
+        self._watchdog_stop = threading.Event()
+        self._watchdog_thread: Optional[threading.Thread] = None
+        self._watchdog_device_id: Optional[int] = None
+        self._watchdog_mic_compat = False
+        self._device_lost = False
+        self._last_audio_cb_monotonic = 0.0
 
     # ------------------------------------------------------------------
     # Device listing
@@ -346,6 +361,11 @@ class AudioCapture:
             else:
                 self._use_agc = False
                 self._start_sounddevice(int(device_id), mic_compatibility_mode=mic_compatibility_mode)
+                self._watchdog_device_id = int(device_id)
+                self._watchdog_mic_compat = bool(mic_compatibility_mode)
+                self._device_lost = False
+                self._last_audio_cb_monotonic = self._monotonic()
+                self._start_mic_watchdog()
 
     def _iter_queueable_chunks(self, audio: np.ndarray):
         limit = max(1, int(getattr(self, "MAX_QUEUE_CHUNK_SAMPLES", self.BLOCK_SIZE * 4) or 1))
@@ -534,11 +554,104 @@ class AudioCapture:
                 )
         return attempts
 
+    # ------------------------------------------------------------------
+    # Mic watchdog (device hotplug self-heal)
+    # ------------------------------------------------------------------
+
+    def _start_mic_watchdog(self):
+        if self._watchdog_thread and self._watchdog_thread.is_alive():
+            return
+        self._watchdog_stop.clear()
+        self._watchdog_thread = threading.Thread(
+            target=self._mic_watchdog, name="mic-watchdog", daemon=True
+        )
+        self._watchdog_thread.start()
+
+    def _mic_watchdog(self):
+        while not self._watchdog_stop.wait(self.MIC_WATCHDOG_POLL_SECONDS):
+            if not self._mic_watchdog_tick():
+                return
+
+    def _stream_is_active(self) -> bool:
+        stream = self._stream
+        if stream is None:
+            return False
+        try:
+            return bool(stream.active)
+        except Exception:
+            return False
+
+    def _emit_device_event(self, event: dict):
+        handler = self._on_device_event
+        if not handler:
+            return
+        try:
+            handler(event)
+        except Exception as e:
+            _alog.warning("device event handler failed: %s", e)
+
+    def _try_reopen_mic(self) -> bool:
+        device_id = self._watchdog_device_id
+        if device_id is None:
+            return False
+        with self._lock:
+            if not self._running or self._watchdog_stop.is_set():
+                return False
+            if self._stream_is_active():
+                return True
+            try:
+                self._start_sounddevice(device_id, self._watchdog_mic_compat)
+                self._last_audio_cb_monotonic = self._monotonic()
+                return True
+            except Exception as e:
+                # _start_sounddevice 失败会把 _running 置 False；看门狗语义下会话仍存活，
+                # 恢复标志以便下轮继续重试，直到 stop() 真正结束会话。
+                self._running = True
+                _alog.warning("mic watchdog reopen failed: %s", e)
+                return False
+
+    def _mic_watchdog_tick(self) -> bool:
+        """单次看门狗检查。返回 False 表示看门狗应退出。"""
+        if self._watchdog_stop.is_set():
+            return False
+        device_id = self._watchdog_device_id
+        if device_id is None or not self._running:
+            return True
+        stale = (self._monotonic() - self._last_audio_cb_monotonic) > self.MIC_WATCHDOG_STALE_SECONDS
+        if self._stream_is_active() and not stale:
+            return True
+        if not self._device_lost:
+            self._device_lost = True
+            _alog.warning(
+                "mic stream lost (active=%s stale=%s), starting recovery device=%s",
+                self._stream_is_active(), stale, device_id,
+            )
+            self._emit_device_event(
+                {"type": "mic_device_lost", "device_id": device_id, "owner": self._owner}
+            )
+        open_failures = 0
+        while not self._watchdog_stop.is_set():
+            if self._try_reopen_mic():
+                self._device_lost = False
+                _alog.info("mic watchdog recovered device=%s", device_id)
+                self._emit_device_event(
+                    {"type": "mic_device_recovered", "device_id": device_id, "owner": self._owner}
+                )
+                return True
+            open_failures += 1
+            if open_failures == self.MIC_WATCHDOG_MAX_OPEN_FAILURES:
+                self._emit_device_event(
+                    {"type": "mic_device_failed", "device_id": device_id, "owner": self._owner}
+                )
+            self._watchdog_stop.wait(self.MIC_WATCHDOG_REOPEN_POLL_SECONDS)
+        return False
+
     def _start_sounddevice(self, device_id: int, mic_compatibility_mode: bool = False):
         def audio_cb(indata, frames, time_info, status):
             audio = indata[:, 0].copy() if indata.ndim > 1 else indata.copy().flatten()
             native_sr = getattr(self, '_native_sr', self.SAMPLE_RATE)
             audio = _resample_chunk(audio, native_sr, self.SAMPLE_RATE, self._resample_state)
+            self._last_audio_cb_monotonic = self._monotonic()
             self._push(audio)
 
         last_error: Optional[Exception] = None
@@ -608,14 +721,30 @@ class AudioCapture:
                 self._sc_thread.join(timeout=1.0)
             self._sc_thread = None
             self._owner = None
+            self._device_lost = False
+            self._watchdog_stop.set()
             if clear_queue:
                 # H1: 清空音频队列，避免长时间录音后内存泄漏
                 with self._audio_queue.mutex:
                     self._audio_queue.queue.clear()
+        # 在锁外 join：看门狗重开路径会拿 _lock，持锁 join 可能互等
+        if self._watchdog_thread and self._watchdog_thread.is_alive():
+            self._watchdog_thread.join(timeout=2.0)
+        self._watchdog_thread = None
 
     @property
     def current_owner(self) -> Optional[str]:
         return self._owner
+
+    @property
+    def on_device_event(self) -> Optional[Callable[[dict], None]]:
+        """Optional handler receiving device lifecycle events
+        (mic_device_lost / mic_device_recovered / mic_device_failed)."""
+        return self._on_device_event
+
+    @on_device_event.setter
+    def on_device_event(self, handler: Optional[Callable[[dict], None]]) -> None:
+        self._on_device_event = handler
 
     # 单次最多取多少个 chunk(每个 ~64ms),避免消费者打盹后一次涌出 9 秒大块
     # 引发 ASR 处理尖刺。32 个 chunk ≈ 2 秒音频,够 STT 一次推理用。

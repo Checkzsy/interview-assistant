@@ -270,6 +270,27 @@ describe('useInterviewWS', () => {
     expect(state.toastMessage).toContain('候选人口述记录已关闭，不影响面试录音')
   })
 
+  it('surfaces microphone hotplug watchdog events as toasts', () => {
+    render(<Harness />)
+    const ws = FakeWebSocket.instances[0]
+
+    act(() => {
+      ws.emitOpen()
+      ws.emitMessage({ type: 'mic_device_lost', device_id: 1, owner: 'assist' })
+    })
+    expect(useInterviewStore.getState().toastMessage).toContain('自动恢复')
+
+    act(() => {
+      ws.emitMessage({ type: 'mic_device_recovered', device_id: 1, owner: 'assist' })
+    })
+    expect(useInterviewStore.getState().toastMessage).toContain('已自动恢复')
+
+    act(() => {
+      ws.emitMessage({ type: 'mic_device_failed', device_id: 1, owner: 'assist' })
+    })
+    expect(useInterviewStore.getState().toastMessage).toContain('重新选择设备')
+  })
+
   it('warns immediately when screenshot self-check fails', () => {
     render(<Harness />)
     const ws = FakeWebSocket.instances[0]

@@ -67,6 +67,10 @@ _interview_thread: Optional[threading.Thread] = None
 _interviewer_asr_thread: Optional[threading.Thread] = None
 _candidate_thread: Optional[threading.Thread] = None
 _candidate_audio_capture = AudioCapture()
+# 麦克风热插拔自愈：看门狗事件（mic_device_lost/recovered/failed）直接广播给前端。
+# 模块级一次性接线，覆盖 start/resume 两条启动路径；loopback（声卡回环）不走看门狗。
+audio_capture.on_device_event = lambda event: broadcast(event)
+_candidate_audio_capture.on_device_event = lambda event: broadcast(event)
 _stop_event = threading.Event()
 _pause_event = threading.Event()
 _candidate_flush_event = threading.Event()
