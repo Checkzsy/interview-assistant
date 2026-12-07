@@ -590,15 +590,24 @@ class AudioCapture:
         except Exception as e:
             _alog.warning("device event handler failed: %s", e)
 
-    def _try_reopen_mic(self) -> bool:
+    def _try_reopen_mic(self, *, force: bool = False) -> bool:
         device_id = self._watchdog_device_id
         if device_id is None:
             return False
         with self._lock:
             if not self._running or self._watchdog_stop.is_set():
                 return False
-            if self._stream_is_active():
+            if not force and self._stream_is_active():
                 return True
+            # 旧流可能已断连但仍持有设备句柄；覆盖前先显式关闭，避免句柄泄漏。
+            old_stream = self._stream
+            if old_stream is not None:
+                try:
+                    old_stream.stop()
+                    old_stream.close()
+                except Exception:
+                    pass
+                self._stream = None
             try:
                 self._start_sounddevice(device_id, self._watchdog_mic_compat)
                 self._last_audio_cb_monotonic = self._monotonic()
@@ -631,7 +640,7 @@ class AudioCapture:
             )
         open_failures = 0
         while not self._watchdog_stop.is_set():
-            if self._try_reopen_mic():
+            if self._try_reopen_mic(force=stale):
                 self._device_lost = False
                 _alog.info("mic watchdog recovered device=%s", device_id)
                 self._emit_device_event(

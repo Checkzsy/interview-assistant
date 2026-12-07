@@ -1,7 +1,7 @@
 // 托盘图标显示模式：三态。
-//   hidden   隐身（默认，全透明 16x16）
+//   hidden   隐身（全透明 16x16）
 //   disguise 伪装（从内置无害图标包 assets/tray/*.png 随机轮换一个）
-//   visible  显示真实应用图标（icon.png）
+//   visible  显示真实应用图标（icon.png，默认）
 // 状态持久化到 userData/tray-icon.json：
 //   { mode: 'hidden' | 'disguise' | 'visible' }
 // 兼容旧版 { visible: true/false } —— 读取时迁移为对应 mode。
@@ -14,7 +14,7 @@ const path = require('path');
 const TRAY_ICON_FILE = 'tray-icon.json';
 const TRAY_ICON_SIZE = 16;
 const TRAY_ICON_MODES = ['hidden', 'disguise', 'visible'];
-const DEFAULT_TRAY_ICON_MODE = 'hidden';
+const DEFAULT_TRAY_ICON_MODE = 'visible';
 
 function normalizeTrayIconMode(mode) {
   return TRAY_ICON_MODES.includes(mode) ? mode : DEFAULT_TRAY_ICON_MODE;
@@ -25,10 +25,13 @@ function loadTrayIconMode(userDataDir) {
     const raw = fs.readFileSync(path.join(userDataDir, TRAY_ICON_FILE), 'utf8');
     const parsed = JSON.parse(raw);
     if (parsed && typeof parsed.mode === 'string') return normalizeTrayIconMode(parsed.mode);
-    // 旧版布尔配置迁移：visible:true → 显示，否则隐身
-    return parsed && parsed.visible === true ? 'visible' : DEFAULT_TRAY_ICON_MODE;
+    // 旧版布尔配置迁移：显式 false 保持隐身，其余（含非布尔脏值）回落默认
+    if (parsed && typeof parsed.visible === 'boolean') {
+      return parsed.visible ? 'visible' : 'hidden';
+    }
+    return DEFAULT_TRAY_ICON_MODE;
   } catch {
-    // 缺文件 / 坏 JSON → 默认隐身
+    // 缺文件 / 坏 JSON → 默认显示
     return DEFAULT_TRAY_ICON_MODE;
   }
 }

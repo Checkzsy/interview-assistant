@@ -31,7 +31,7 @@ function tempDir() {
   return fs.mkdtempSync(path.join(os.tmpdir(), 'tray-icon-test-'));
 }
 
-test('normalizeTrayIconMode: 非法/缺省归为 hidden', () => {
+test('normalizeTrayIconMode: 非法/缺省归为默认值', () => {
   assert.strictEqual(normalizeTrayIconMode('hidden'), 'hidden');
   assert.strictEqual(normalizeTrayIconMode('disguise'), 'disguise');
   assert.strictEqual(normalizeTrayIconMode('visible'), 'visible');
@@ -40,11 +40,11 @@ test('normalizeTrayIconMode: 非法/缺省归为 hidden', () => {
   assert.deepStrictEqual(TRAY_ICON_MODES, ['hidden', 'disguise', 'visible']);
 });
 
-test('loadTrayIconMode: 缺文件/坏 JSON 默认隐身', () => {
+test('loadTrayIconMode: 缺文件/坏 JSON 默认显示', () => {
   const dir = tempDir();
-  assert.strictEqual(loadTrayIconMode(dir), 'hidden');
+  assert.strictEqual(loadTrayIconMode(dir), 'visible');
   fs.writeFileSync(path.join(dir, TRAY_ICON_FILE), '{broken json');
-  assert.strictEqual(loadTrayIconMode(dir), 'hidden');
+  assert.strictEqual(loadTrayIconMode(dir), 'visible');
 });
 
 test('loadTrayIconMode: 旧版 {visible:true} 迁移为 visible', () => {
@@ -54,7 +54,7 @@ test('loadTrayIconMode: 旧版 {visible:true} 迁移为 visible', () => {
   fs.writeFileSync(path.join(dir, TRAY_ICON_FILE), JSON.stringify({ visible: false }));
   assert.strictEqual(loadTrayIconMode(dir), 'hidden');
   fs.writeFileSync(path.join(dir, TRAY_ICON_FILE), JSON.stringify({ visible: 'yes' }));
-  assert.strictEqual(loadTrayIconMode(dir), 'hidden');
+  assert.strictEqual(loadTrayIconMode(dir), 'visible');
 });
 
 test('save/load roundtrip: 三种模式都能落盘还原', () => {
@@ -65,7 +65,7 @@ test('save/load roundtrip: 三种模式都能落盘还原', () => {
   }
   // 非法值落盘时被归一化
   assert.strictEqual(saveTrayIconMode(dir, 'bogus'), true);
-  assert.strictEqual(loadTrayIconMode(dir), 'hidden');
+  assert.strictEqual(loadTrayIconMode(dir), 'visible');
 });
 
 test('saveTrayIconMode: 写入失败返回 false 而不抛出', () => {
