@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import type { Mock } from 'vitest'
-import { act, render, screen } from '@testing-library/react'
+import { act, fireEvent, render, screen } from '@testing-library/react'
 import type { QAPair } from '@/stores/slices/types'
 import { useInterviewStore } from '@/stores/configStore'
 import MobileAnswerView from './MobileAnswerView'
@@ -19,24 +18,44 @@ function pair(overrides: Partial<QAPair>): QAPair {
   }
 }
 
-function mockViewport(scrollHeight: number, innerHeight: number, scrollY: number) {
-  Object.defineProperty(document.documentElement, 'scrollHeight', { configurable: true, value: scrollHeight })
-  Object.defineProperty(window, 'innerHeight', { configurable: true, value: innerHeight })
-  Object.defineProperty(window, 'scrollY', { configurable: true, value: scrollY })
+/**
+ * 视图自身是滚动容器（#root 为 overflow:hidden），因此测试必须在容器元素上
+ * 模拟 scrollHeight/clientHeight/scrollTop，而不是 document/window 指标。
+ */
+function scrollBox() {
+  const el = screen.getByTestId('mobile-answer-view')
+  const state = { scrollHeight: 2000, clientHeight: 800, scrollTop: 0 }
+  Object.defineProperty(el, 'scrollHeight', { configurable: true, get: () => state.scrollHeight })
+  Object.defineProperty(el, 'clientHeight', { configurable: true, get: () => state.clientHeight })
+  Object.defineProperty(el, 'scrollTop', {
+    configurable: true,
+    get: () => state.scrollTop,
+    set: (value: number) => {
+      state.scrollTop = value
+    },
+  })
+  return {
+    el,
+    state,
+    scrollTo(top: number) {
+      state.scrollTop = top
+      fireEvent.scroll(el)
+    },
+  }
 }
 
 describe('MobileAnswerView', () => {
-  const originalScrollIntoView = Element.prototype.scrollIntoView
-  let scrollIntoView: Mock
-
   beforeEach(() => {
     useInterviewStore.setState({ qaPairs: [], wsConnected: true })
-    scrollIntoView = vi.fn()
-    Element.prototype.scrollIntoView = scrollIntoView as unknown as typeof Element.prototype.scrollIntoView
+    vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+      cb(0)
+      return 0
+    })
+    vi.stubGlobal('cancelAnimationFrame', () => {})
   })
 
   afterEach(() => {
-    Element.prototype.scrollIntoView = originalScrollIntoView
+    vi.unstubAllGlobals()
   })
 
   it('renders the latest question and its answer', () => {
@@ -78,42 +97,45 @@ describe('MobileAnswerView', () => {
   it('follows streaming answers while the user stays at the bottom', () => {
     useInterviewStore.setState({ qaPairs: [pair({ id: 'qa-1', answer: '第一段', status: 'streaming' })] })
     render(<MobileAnswerView />)
-    scrollIntoView.mockClear()
-    mockViewport(2000, 800, 1200)
-    act(() => {
-      window.dispatchEvent(new Event('scroll'))
-    })
+    const box = scrollBox()
+    box.scrollTo(1200)
     act(() => {
       useInterviewStore.setState({ qaPairs: [pair({ id: 'qa-1', answer: '第一段，第二段', status: 'streaming' })] })
     })
-    expect(scrollIntoView).toHaveBeenCalled()
+    expect(box.state.scrollTop).toBe(2000)
   })
 
   it('stops auto-scrolling after the user scrolls up', () => {
     useInterviewStore.setState({ qaPairs: [pair({ id: 'qa-1', answer: '第一段', status: 'streaming' })] })
     render(<MobileAnswerView />)
-    mockViewport(2000, 800, 300)
-    act(() => {
-      window.dispatchEvent(new Event('scroll'))
-    })
-    scrollIntoView.mockClear()
+    const box = scrollBox()
+    box.scrollTo(300)
     act(() => {
       useInterviewStore.setState({ qaPairs: [pair({ id: 'qa-1', answer: '第一段，第二段', status: 'streaming' })] })
     })
-    expect(scrollIntoView).not.toHaveBeenCalled()
+    expect(box.state.scrollTop).toBe(300)
+  })
+
+  it('resumes auto-scrolling after the user scrolls back to the bottom', () => {
+    useInterviewStore.setState({ qaPairs: [pair({ id: 'qa-1', answer: '第一段', status: 'streaming' })] })
+    render(<MobileAnswerView />)
+    const box = scrollBox()
+    box.scrollTo(300)
+    box.scrollTo(1200)
+    act(() => {
+      useInterviewStore.setState({ qaPairs: [pair({ id: 'qa-1', answer: '第一段，第二段', status: 'streaming' })] })
+    })
+    expect(box.state.scrollTop).toBe(2000)
   })
 
   it('resumes auto-scrolling for a new question', () => {
     useInterviewStore.setState({ qaPairs: [pair({ id: 'qa-1', answer: '第一段', status: 'streaming' })] })
     render(<MobileAnswerView />)
-    mockViewport(2000, 800, 300)
-    act(() => {
-      window.dispatchEvent(new Event('scroll'))
-    })
-    scrollIntoView.mockClear()
+    const box = scrollBox()
+    box.scrollTo(300)
     act(() => {
       useInterviewStore.setState({ qaPairs: [pair({ id: 'qa-2', answer: '', status: 'streaming' })] })
     })
-    expect(scrollIntoView).toHaveBeenCalled()
+    expect(box.state.scrollTop).toBe(2000)
   })
 })
