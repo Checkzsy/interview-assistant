@@ -56,6 +56,11 @@ const {
   relayChildOutput,
 } = require('./windowOptions');
 const { createMultiScreenBatch } = require('./multiScreenBatch');
+const {
+  isCenterOnAnyDisplay,
+  clampBoundsIntoNearestDisplay,
+  registerDisplayRecovery,
+} = require('./screen-recovery');
 const { buildBackendEnvironment, resolveRuntimePaths, resolveServerPort } = require('./runtimePaths');
 const { createBackendLifecycle } = require('./backend-lifecycle');
 const { bootstrapGate, setRevealTarget } = require('./singleInstance');
@@ -222,6 +227,27 @@ function recenterWindowIfOffscreen(win) {
     Math.round(area.x + (area.width - w) / 2),
     Math.round(area.y + (area.height - h) / 2),
   );
+}
+
+// 显示器热插拔后的单窗口恢复策略：
+// - 主窗沿用既有的「屏外则回主屏居中」逻辑（40px 容差）；
+// - 悬浮窗（glass/prompt）只把越界窗口夹回最近显示器的工作区，尽量保住原位置；
+// - focus 模式位置由显示器推导，直接重算重设。
+function recoverWindowOnDisplayChange(win) {
+  if (!win || win.isDestroyed()) return;
+  if (win === overlayWindow) {
+    if (currentOverlayMode() === 'focus') {
+      applyOverlayModeBounds();
+      return;
+    }
+    const displays = screen.getAllDisplays();
+    const bounds = win.getBounds();
+    if (isCenterOnAnyDisplay(bounds, displays)) return;
+    win.setBounds(clampBoundsIntoNearestDisplay(bounds, displays), false);
+    schedulePersistOverlayPosition(true);
+    return;
+  }
+  if (win === mainWindow) recenterWindowIfOffscreen(win);
 }
 
 // 所有「把主窗显示给用户」的入口统一走这里：
@@ -1612,6 +1638,14 @@ app.whenReady().then(async () => {
   createWindow();
   createTray();
   registerShortcuts();
+
+  // 显示器热插拔（拔外接屏 / 投影切换 / 分辨率变化）后，落在已消失显示器上的
+  // 窗口会变成点不到的幽灵窗口，这里统一做恢复。
+  registerDisplayRecovery({
+    screen,
+    getWindows: () => [mainWindow, overlayWindow],
+    recover: recoverWindowOnDisplayChange,
+  });
 
   // 启动后延迟检查更新；失败静默，绝不打断主流程。
   setTimeout(async () => {

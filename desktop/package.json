@@ -37,6 +37,7 @@
       "windowOptions.js",
       "multiScreenBatch.js",
       "overlayInput.js",
+      "screen-recovery.js",
       "shortcutRegistry.js",
       "runtimePaths.js",
       "app-title.json",
