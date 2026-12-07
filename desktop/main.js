@@ -143,12 +143,11 @@ const PROMPT_OVERLAY_MIN_SIZE = { width: 180, height: 72 };
 const PROMPT_OVERLAY_MAX_SIZE = { heightRatio: 0.48 };
 const FOCUS_OVERLAY_MARGIN = 14;
 
-let _frontReassertTimer = null;
 const FRONT_REASSERT_LEVEL = 1;
+const { createTopmostWatchdog } = require('./topmost-watchdog');
+const OVERLAY_TOPMOST_INTERVAL_MS = 2000;
 const FOCUS_OVERLAY_SHORTCUT_ACTIONS = new Set(['focusPrevTab', 'focusNextTab', 'overlayScrollPrevQuestion', 'overlayScrollNextQuestion']);
 const VISIBLE_OVERLAY_SHORTCUT_ACTIONS = new Set(['cancelAnswer', 'overlayPrevQuestion', 'overlayNextQuestion', 'overlayScrollPrevAnswer', 'overlayScrollNextAnswer', 'toggleOverlayPassthrough']);
-const FRONT_REASSERT_DURATION = 5000;
-const FRONT_REASSERT_INTERVAL = 500;
 
 function applyTopMost(win) {
   if (!win || win.isDestroyed()) return;
@@ -157,19 +156,19 @@ function applyTopMost(win) {
   win.moveTop();
 }
 
-function keepWindowInFront(win) {
-  if (_frontReassertTimer) { clearInterval(_frontReassertTimer); _frontReassertTimer = null; }
-  if (!win || win.isDestroyed()) return;
-  const start = Date.now();
-  applyTopMost(win);
-  _frontReassertTimer = setInterval(() => {
-    if (!win || win.isDestroyed() || Date.now() - start > FRONT_REASSERT_DURATION) {
-      clearInterval(_frontReassertTimer);
-      _frontReassertTimer = null;
-      return;
-    }
-    applyTopMost(win);
-  }, FRONT_REASSERT_INTERVAL);
+// 悬浮窗可见期间的持续置顶看门狗：显示时 start，隐藏/销毁时 stop（窗口丢失也会自动停表）。
+const overlayTopmostWatchdog = createTopmostWatchdog({
+  getWindow: () => overlayWindow,
+  applyTopMost,
+  intervalMs: OVERLAY_TOPMOST_INTERVAL_MS,
+});
+
+function syncOverlayTopmostWatchdog() {
+  if (overlayWindow && !overlayWindow.isDestroyed() && overlayWindow.isVisible()) {
+    overlayTopmostWatchdog.start();
+  } else {
+    overlayTopmostWatchdog.stop();
+  }
 }
 
 // Overlay 窗口的视觉不变量：content protection + 透明背景。
@@ -811,7 +810,7 @@ function createOverlayWindow() {
     }
     _overlayDragging = false;
     if (_blurTimer) { clearTimeout(_blurTimer); _blurTimer = null; }
-    if (_frontReassertTimer) { clearInterval(_frontReassertTimer); _frontReassertTimer = null; }
+    overlayTopmostWatchdog.stop();
   });
   overlayWindow.on('moved', () => schedulePersistOverlayPosition());
   overlayWindow.on('resize', () => schedulePersistOverlayPosition());
@@ -861,6 +860,7 @@ function showOverlayWindow() {
   if (!lastOverlayState?.visible) {
     overlayWindow._pendingShow = false;
     overlayWindow.hide();
+    syncOverlayTopmostWatchdog();
     return;
   }
   if (!overlayWindow._overlayReady) {
@@ -880,7 +880,7 @@ function showOverlayWindow() {
   }
   // show 之后再补一次，覆盖 DWM 首次合成的属性同步窗口
   applyOverlayVisuals(overlayWindow);
-  keepWindowInFront(overlayWindow);
+  syncOverlayTopmostWatchdog();
 }
 
 function toggleWindow() {
@@ -1314,6 +1314,7 @@ const shortcutCallbacks = {
       if (overlayWindow && !overlayWindow.isDestroyed()) {
         overlayWindow._pendingShow = false;
         overlayWindow.hide();
+        syncOverlayTopmostWatchdog();
       }
     }
   },
@@ -1539,6 +1540,7 @@ ipcMain.handle('sync-overlay-window', (_event, payload = {}) => {
     if (overlayWindow && !overlayWindow.isDestroyed()) {
       overlayWindow._pendingShow = false;
       overlayWindow.hide();
+      syncOverlayTopmostWatchdog();
     }
     return { ok: true, visible: false };
   }

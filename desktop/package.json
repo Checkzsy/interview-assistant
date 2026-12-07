@@ -39,6 +39,7 @@
       "overlayInput.js",
       "screen-recovery.js",
       "tray-icon.js",
+      "topmost-watchdog.js",
       "shortcutRegistry.js",
       "runtimePaths.js",
       "app-title.json",
