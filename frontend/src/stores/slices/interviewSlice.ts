@@ -1,6 +1,6 @@
 import type { StateCreator } from 'zustand'
 import type { RootState } from './rootState'
-import type { QAPair, QAStatus } from './types'
+import type { InitPayload, QAPair, QAStatus } from './types'
 
 const CHUNK_THROTTLE_MS = 50
 const MAX_TRANSCRIPTIONS = 200
@@ -107,7 +107,7 @@ export interface InterviewSliceActions {
   cancelAnswer: (id: string) => void
   errorAnswer: (id: string, message: string) => void
   setVisionVerify: (id: string, verdict: 'PASS' | 'FAIL' | 'UNKNOWN', reason: string) => void
-  setInitData: (data: any) => void
+  setInitData: (data: InitPayload) => void
   clearSession: () => void
 }
 
@@ -341,28 +341,56 @@ export const createInterviewSlice: StateCreator<RootState, [], [], InterviewSlic
       clearTimeout(_chunkFlushTimer)
       _chunkFlushTimer = null
     }
+    const baseQaPairs: QAPair[] = (data.qa_pairs ?? []).map(
+      (qa: Partial<QAPair> & { id: string; question: string; answer: string }) => {
+        const visionVerify = normalizeVisionVerify((qa as any).visionVerify ?? (qa as any).vision_verify)
+        return {
+          ...qa,
+          thinkContent: qa.thinkContent ?? '',
+          isThinking: false,
+          timestamp: qa.timestamp ?? Date.now() / 1000,
+          questionSource: (qa as any).source ?? qa.questionSource,
+          modelLabel: (qa as any).model_name ?? qa.modelLabel,
+          status: qa.status ?? 'done' as QAStatus,
+          ...(visionVerify ? { visionVerify } : {}),
+        }
+      },
+    )
+    const rawStreaming = Array.isArray(data.streaming_answers) ? data.streaming_answers : []
+    const seenStreamingIds = new Set<string>()
+    const hydratedStreaming: QAPair[] = []
+    for (const item of rawStreaming) {
+      const id = typeof item?.id === 'string' ? item.id : ''
+      if (!id || seenStreamingIds.has(id)) continue
+      seenStreamingIds.add(id)
+      const answerText = typeof item.answer === 'string' ? item.answer : ''
+      const thinkText = typeof item.think === 'string' ? item.think : ''
+      hydratedStreaming.push({
+        id,
+        question: typeof item.question === 'string' ? item.question : '',
+        answer: answerText,
+        thinkContent: thinkText,
+        isThinking: Boolean(thinkText) && !answerText,
+        timestamp: Date.now() / 1000,
+        questionSource: item.source,
+        modelLabel: item.model_name,
+        status: 'streaming',
+      })
+    }
+    const qaPairs = [
+      ...baseQaPairs.filter((qa) => !seenStreamingIds.has(qa.id)),
+      ...hydratedStreaming,
+    ]
+    const streamingIds = hydratedStreaming.map((qa) => qa.id)
+    const currentStreamingId = streamingIds.length > 0 ? streamingIds[streamingIds.length - 1] : null
     set({
       transcriptions: takeTail(data.transcriptions ?? [], MAX_TRANSCRIPTIONS),
       translations: {},
       translationErrors: [],
       candidateTranscriptions: restoredCandidateTranscriptions,
-      qaPairs: (data.qa_pairs ?? []).map(
-        (qa: Partial<QAPair> & { id: string; question: string; answer: string }) => {
-          const visionVerify = normalizeVisionVerify((qa as any).visionVerify ?? (qa as any).vision_verify)
-          return {
-            ...qa,
-            thinkContent: qa.thinkContent ?? '',
-            isThinking: false,
-            timestamp: qa.timestamp ?? Date.now() / 1000,
-            questionSource: (qa as any).source ?? qa.questionSource,
-            modelLabel: (qa as any).model_name ?? qa.modelLabel,
-            status: qa.status ?? 'done' as QAStatus,
-            ...(visionVerify ? { visionVerify } : {}),
-          }
-        },
-      ),
-      currentStreamingId: null,
-      streamingIds: [],
+      qaPairs,
+      currentStreamingId,
+      streamingIds,
       isRecording: data.is_recording ?? false,
       isPaused: data.is_paused ?? false,
       sttLoaded: data.stt_loaded ?? false,

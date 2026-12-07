@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 import sys
+import threading
 
 import pytest
 
@@ -961,3 +962,54 @@ def test_unpause_clears_invalid_candidate_audio_state(
         and event.get("reason") == expected_reason
         for event in broadcasts
     )
+
+
+class _PartialGroup:
+    def __init__(self):
+        self.stop_event = threading.Event()
+        self.pause_event = threading.Event()
+        self.accept_results = True
+
+
+def test_partial_transcription_publishes_only_for_current_active_group(monkeypatch):
+    group = _PartialGroup()
+    events: list[dict] = []
+    monkeypatch.setattr(pipeline, "broadcast", events.append)
+    monkeypatch.setattr(pipeline, "_recording_group", group)
+    monkeypatch.setattr(pipeline, "_partial_transcription", "")
+
+    pipeline._publish_partial_transcription(group, "面试官正在提问")
+    assert pipeline.get_partial_transcription() == "面试官正在提问"
+    assert events == [{"type": "transcription_partial", "text": "面试官正在提问"}]
+
+    group.pause_event.set()
+    pipeline._publish_partial_transcription(group, "暂停后的迟到文本")
+    assert pipeline.get_partial_transcription() == "面试官正在提问"
+    assert len(events) == 1
+
+
+def test_partial_transcription_is_dropped_for_superseded_group(monkeypatch):
+    old, new = _PartialGroup(), _PartialGroup()
+    events: list[dict] = []
+    monkeypatch.setattr(pipeline, "broadcast", events.append)
+    monkeypatch.setattr(pipeline, "_recording_group", new)
+    monkeypatch.setattr(pipeline, "_partial_transcription", "新组的部分文字")
+
+    pipeline._publish_partial_transcription(old, "旧组迟到文本")
+    pipeline._clear_partial_transcription(old)
+
+    assert pipeline.get_partial_transcription() == "新组的部分文字"
+    assert events == []
+
+
+def test_partial_transcription_clears_and_broadcasts_for_current_group(monkeypatch):
+    group = _PartialGroup()
+    events: list[dict] = []
+    monkeypatch.setattr(pipeline, "broadcast", events.append)
+    monkeypatch.setattr(pipeline, "_recording_group", group)
+    monkeypatch.setattr(pipeline, "_partial_transcription", "残留文字")
+
+    pipeline._clear_partial_transcription(group)
+
+    assert pipeline.get_partial_transcription() == ""
+    assert events == [{"type": "transcription_partial", "text": ""}]

@@ -25,7 +25,7 @@ const APP_MODE_KEY = 'ia_app_mode'
 const CLIPBOARD_ASK_KEY = 'ia_clipboard_ask_enabled'
 const GESTURE_RECT_KEY = 'ia_gesture_rect_enabled'
 
-export type AppMode = 'assist' | 'review' | 'mock-interview' | 'knowledge' | 'resume-opt' | 'job-tracker'
+export type AppMode = 'assist' | 'review' | 'mock-interview' | 'knowledge' | 'resume-opt' | 'job-tracker' | 'prediction'
 export type JobTrackerDeepLink = {
   applicationId: number
   openReviews?: boolean
@@ -55,6 +55,7 @@ const APP_MODE_VALUES: ReadonlySet<AppMode> = new Set([
   'knowledge',
   'resume-opt',
   'job-tracker',
+  'prediction',
 ])
 
 function readAppMode(): AppMode {

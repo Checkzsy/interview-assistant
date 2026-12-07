@@ -163,6 +163,28 @@ def _ws_authorized(ws: WebSocket) -> bool:
     return verify_token(token)
 
 
+def build_init_payload(
+    snapshot: dict,
+    streaming_answers: list[dict[str, str]],
+    transcription_partial: str,
+) -> dict:
+    """构造 WebSocket init 帧，保持既有字段并附带进行中状态快照。"""
+    return {
+        "type": "init",
+        "is_recording": snapshot["is_recording"],
+        "is_paused": snapshot["is_paused"],
+        "stt_loaded": snapshot["stt_loaded"],
+        "stt_config_version": snapshot["stt_config_version"],
+        "stt_preparation": snapshot["stt_preparation"],
+        "transcriptions": snapshot["transcriptions"],
+        "candidate_transcriptions": snapshot.get("candidate_transcriptions", []),
+        "candidate_answer_segments": snapshot.get("candidate_answer_segments", []),
+        "qa_pairs": snapshot["qa_pairs"],
+        "streaming_answers": streaming_answers,
+        "transcription_partial": transcription_partial,
+    }
+
+
 @router.websocket("/ws")
 async def websocket_endpoint(ws: WebSocket):
     if not _ws_authorized(ws):
@@ -175,20 +197,19 @@ async def websocket_endpoint(ws: WebSocket):
     ws_clients.add(ws)
     _log.info("WS connect clients=%d", len(ws_clients))
     try:
+        from api.assist import streaming_registry
+        from api.assist.pipeline import get_partial_transcription
+
         snapshot = snapshot_session()
         engine = get_stt_engine()
-        await ws.send_json({
-            "type": "init",
-            "is_recording": snapshot["is_recording"],
-            "is_paused": snapshot["is_paused"],
-            "stt_loaded": engine.is_loaded,
-            "stt_config_version": stt_config_fingerprint(get_config()),
-            "stt_preparation": get_preparation_snapshot(),
-            "transcriptions": snapshot["transcriptions"],
-            "candidate_transcriptions": snapshot.get("candidate_transcriptions", []),
-            "candidate_answer_segments": snapshot.get("candidate_answer_segments", []),
-            "qa_pairs": snapshot["qa_pairs"],
-        })
+        snapshot.update(
+            stt_loaded=engine.is_loaded,
+            stt_config_version=stt_config_fingerprint(get_config()),
+            stt_preparation=get_preparation_snapshot(),
+        )
+        await ws.send_json(build_init_payload(
+            snapshot, streaming_registry.snapshot(), get_partial_transcription(),
+        ))
         while True:
             data = await ws.receive_text()
             try:
