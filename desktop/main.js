@@ -61,6 +61,11 @@ const {
   clampBoundsIntoNearestDisplay,
   registerDisplayRecovery,
 } = require('./screen-recovery');
+const {
+  loadTrayIconMode,
+  saveTrayIconMode,
+  createTrayIconImage,
+} = require('./tray-icon');
 const { buildBackendEnvironment, resolveRuntimePaths, resolveServerPort } = require('./runtimePaths');
 const { createBackendLifecycle } = require('./backend-lifecycle');
 const { bootstrapGate, setRevealTarget } = require('./singleInstance');
@@ -193,6 +198,7 @@ function applyMainWindowProtection(win) {
 
 let trayProtectionItem = null;
 let trayPassthroughItem = null;
+let trayIconMode = 'hidden';
 let shortcutRegistry = null;
 let overlayPassthroughController = null;
 let overlayCommands = null;
@@ -982,14 +988,26 @@ async function addMultiServerScreenShot() {
   }
 }
 
+function applyTrayIconMode(mode) {
+  trayIconMode = mode;
+  saveTrayIconMode(app.getPath('userData'), trayIconMode);
+  if (tray) {
+    tray.setImage(createTrayIconImage(nativeImage, {
+      mode: trayIconMode,
+      iconPath: path.join(__dirname, 'icon.png'),
+      disguiseDir: path.join(__dirname, 'assets', 'tray'),
+    }));
+  }
+}
+
 function createTray() {
   const iconPath = path.join(__dirname, 'icon.png');
-  let icon;
-  try {
-    icon = nativeImage.createFromPath(iconPath).resize({ width: 16, height: 16 });
-  } catch {
-    icon = createTrayIcon();
-  }
+  trayIconMode = loadTrayIconMode(app.getPath('userData'));
+  const icon = createTrayIconImage(nativeImage, {
+    mode: trayIconMode,
+    iconPath,
+    disguiseDir: path.join(__dirname, 'assets', 'tray'),
+  });
 
   tray = new Tray(icon);
   tray.setToolTip(APP_DISPLAY_NAME);
@@ -1013,6 +1031,30 @@ function createTray() {
       click: (menuItem) => {
         setMainWindowContentProtection(menuItem.checked);
       },
+    },
+    {
+      // 托盘图标三态：隐身（全透明）/ 伪装（内置无害图标随机）/ 显示真实图标，持久化到 tray-icon.json。
+      label: '托盘图标',
+      submenu: [
+        {
+          label: '隐身',
+          type: 'radio',
+          checked: trayIconMode === 'hidden',
+          click: () => applyTrayIconMode('hidden'),
+        },
+        {
+          label: '伪装',
+          type: 'radio',
+          checked: trayIconMode === 'disguise',
+          click: () => applyTrayIconMode('disguise'),
+        },
+        {
+          label: '显示',
+          type: 'radio',
+          checked: trayIconMode === 'visible',
+          click: () => applyTrayIconMode('visible'),
+        },
+      ],
     },
     {
       label: '悬浮窗鼠标穿透',
