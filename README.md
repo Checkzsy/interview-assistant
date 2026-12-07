@@ -1,8 +1,8 @@
 # 智能面试学习辅助助手
 
-实时听题，自动生成专业面试回答。你可以把它理解成一个开着就能用的面试辅助工具：你负责听题和临场反应，它负责转写、答题、截图审题，卡壳的时候还能把问答框挂在旁边。
+实时听题、自动作答的桌面面试辅助工具。你负责听题和临场发挥，它负责转写、检索、生成回答，并在需要时把问答框挂到屏幕边上。
 
-面向真实技术面试场景：支持系统音频 / 麦克风转写、截图审题、多模型切换、知识库引用；Electron 端提供共享隐身、Boss Key、托盘和轻量悬浮窗，绝大多数常见面试软件场景下都能更稳地避开屏幕共享检测，但具体效果仍建议自行充分实测。
+面向真实技术面试场景：系统音频 / 麦克风转写、多模型流式回答、知识库引用、截图审题；桌面端提供托盘、共享隐身、Boss Key、可穿透悬浮窗；手机连接同一局域网即可打开专用答题视图，随时查看当前问题与答案。
 
 <p align="center">
   <img src="https://img.shields.io/badge/license-CC%20BY--NC%204.0-284B63" alt="License" />
@@ -10,7 +10,7 @@
   <img src="https://img.shields.io/badge/node-18+-E76F51" alt="Node" />
   <img src="https://img.shields.io/badge/react-18-264653" alt="React" />
   <img src="https://img.shields.io/badge/fastapi-WebSocket%20Streaming-F4A261" alt="FastAPI" />
-  <img src="https://img.shields.io/badge/desktop-Electron-6D597A" alt="Electron" />
+  <img src="https://img.shields.io/badge/electron-47848F" alt="Electron" />
 </p>
 
 <p align="center">
@@ -19,17 +19,16 @@
   <sub>仓库内原始视频文件保留在 <code>docs/screenshots/assist-demo.webm</code>。</sub>
 </p>
 
-## 为什么值得试
-
-> 不是“问答玩具”，而是围绕技术面试现场的节奏设计：听题、识别问题、生成答案、必要时引用你自己的笔记，并把共享隐身和悬浮窗能力一起纳入桌面端主流程。
+## 功能亮点
 
 | 场景 | 能力 |
 | --- | --- |
-| **实时面试** | 系统音频 / 麦克风转写，自动识别问题，多模型并行生成回答 |
-| **卡壳补位** | 截图审题、识图模型分析、知识库引用本地笔记 |
-| **个人材料接入** | 简历上传、简历优化、知识库引用本地笔记，让答案更贴近你的经历 |
-| **桌面端使用体验** | 共享隐身、Boss Key、托盘、轻量悬浮问答框、移动到鼠标附近 |
-| **复盘与提升** | 面试复盘、知识点能力分析、求职看板、Offer 对比 |
+| **实时面试** | 系统音频 / 麦克风转写，自动识别问题，多模型并行流式回答 |
+| **手机伴侣** | 同一 WiFi 扫码打开答题视图，可添加到主屏幕（PWA）；中途加入也能看到正在生成的答案与实时转写 |
+| **押题准备** | 按岗位 JD 结合简历生成 8–12 道预测面试题与回答要点，支持历史报告 |
+| **卡壳补位** | 截图审题、识图模型分析、知识库引用本地笔记、剪贴板一键提问 |
+| **桌面协同** | 共享隐身、Boss Key、托盘图标三态、鼠标可穿透悬浮窗、置顶看门狗 |
+| **复盘与提升** | 面试复盘、模拟面试、知识点能力分析、求职看板、Offer 对比 |
 
 ## 面试主流程
 
@@ -39,7 +38,7 @@
 4. 需要审图时，可粘贴截图，把题目、代码片段或页面内容交给模型分析。
 5. 开启知识库后，答案上方会显示引用角标，关联你的本地笔记或资料。
 6. 空间紧张时，可用 `⌘⇧J / Ctrl+Shift+J` 折叠左侧实时转录面板，让回答区铺满。
-7. 使用桌面模式时，还可以配合共享隐身、Boss Key 和悬浮提示窗一起使用，但不同面试软件策略不同，请务必自行充分实测。
+7. 手机扫码进入答题视图后，答案会与桌面端同步刷新；桌面端悬浮窗默认鼠标穿透，`Ctrl/Cmd+1` 可切换。
 
 ## 主界面速览
 
@@ -47,27 +46,37 @@
   <img src="docs/screenshots/assist-mode.png" alt="实时辅助主界面" width="100%" />
 </p>
 
-## 关键能力雷达
+## 能力雷达
 
 <table>
   <tr>
     <td width="50%" valign="top">
       <h3>实时辅助</h3>
-      <p>ASR 转写、自动识别问题、流式回答、截图审题、知识库引用、模型健康与 Token 统计。</p>
+      <p>ASR 转写、自动识别问题、流式回答、截图审题、知识库引用、模型健康与 Token 统计；支持剪切板监听（默认关闭，点击提示条才提问）。</p>
     </td>
     <td width="50%" valign="top">
-      <h3>桌面协同</h3>
-      <p>Electron 端提供共享隐身、Boss Key、托盘、悬浮问答框和快捷键，尽量减少主界面暴露。</p>
+      <h3>手机答题视图</h3>
+      <p>局域网扫码即可在手机上查看当前问题与答案；PWA 独立窗口、令牌持久化、晚加入自动补齐进行中内容，支持上滑暂停跟随、回底恢复。</p>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <h3>训练与复盘</h3>
-      <p>模拟面试、面试复盘、问答记录、能力分析和薄弱点沉淀，方便把“答过的问题”变成“会讲的话题”。</p>
+      <h3>桌面协同</h3>
+      <p>共享隐身、Boss Key、托盘图标三态（显示 / 隐身 / 伪装）、可穿透悬浮窗、置顶看门狗、显示器热插拔恢复；<code>Ctrl/Cmd+1</code> 切换悬浮窗鼠标穿透。</p>
     </td>
+    <td width="50%" valign="top">
+      <h3>押题与训练</h3>
+      <p>押题报告按 JD + 简历生成预测题与要点；模拟面试、面试复盘、问答记录、能力分析和薄弱点沉淀，把“答过的问题”变成“会讲的话题”。</p>
+    </td>
+  </tr>
+  <tr>
     <td width="50%" valign="top">
       <h3>求职材料</h3>
       <p>简历上传与摘要、JD 对照优化、求职看板、Offer 对比，把面试前后动作收在一个工具里。</p>
+    </td>
+    <td width="50%" valign="top">
+      <h3>稳定性</h3>
+      <p>音频设备热插拔自愈、失效音频流自动重开、后端启动就绪探针、应用内更新与摘要校验。</p>
     </td>
   </tr>
 </table>
@@ -90,20 +99,23 @@
 | 模块 | 现在能做什么 |
 | --- | --- |
 | **实时辅助** | ASR 转写 → 问题识别 → 多模型回答 → 截图审题 / 知识库引用；豆包双向流式 ASR 边说边出实时上屏 |
+| **手机答题视图** | 局域网扫码打开 `?view=answer`，可安装为 PWA；令牌持久化，WS 初始化快照包含进行中答案与实时转写 |
+| **押题报告** | 输入岗位 JD，结合简历与已配置模型生成 8–12 道预测题（每题 3–5 要点），支持历史列表、查看与删除，保留最近 50 份 |
 | **知识库** | 上传 `.md` / `.txt` / `.log` / `.docx` / `.pdf`，支持检索测试、文档预览 / 全文阅读、最近命中和回答引用 |
 | **面试复盘** | 录制真实问答、ASR 纠错、逐题分析、整场总结 |
 | **模拟面试** | 基于岗位 / JD / 简历快照出题（可注入知识库上下文），支持文字 / WAV 语音回答、分维度点评、证据、参考答案、整场报告导出 Markdown、练习重点、历史会话恢复与弱项复练 |
 | **能力分析** | 知识点标签、历史问答记录、薄弱点趋势 |
 | **简历优化** | 上传简历，对照 JD 给出优化建议和改写方向 |
 | **求职看板** | 表格 / Kanban、状态标签、拖拽排序、Offer 对比 |
-| **设置中心** | 模型管理、STT 引擎、主题、偏好、快捷键、截图区域等配置 |
+| **桌面端** | 托盘三态、悬浮窗鼠标穿透、Boss Key、显示器热插拔恢复、音频设备自愈、应用内更新 |
+| **设置中心** | 模型管理、STT 引擎、主题、偏好、快捷键、截图区域、剪贴板监听等配置 |
 
 ## 技术结构
 
 ```mermaid
 sequenceDiagram
     participant Entry as start.py / quick-start.py
-    participant Client as Electron / Browser
+    participant Client as Electron / Browser / 手机浏览器
     participant UI as React + Vite + Zustand
     participant API as FastAPI + WebSocket
     participant Capture as 音频 / 截图采集
@@ -113,7 +125,7 @@ sequenceDiagram
     participant DB as SQLite / 本地存储
 
     Entry->>Client: 启动桌面模式或浏览器模式
-    Client->>UI: 加载实时辅助 / 面试复盘 / 看板等前端模块
+    Client->>UI: 加载实时辅助 / 复盘 / 看板 / 答题视图等模块
     UI->>API: 读取配置、设备列表、历史数据
     API->>DB: 读取 config / resume / knowledge / jobs
     DB-->>API: 返回本地状态
@@ -129,7 +141,7 @@ sequenceDiagram
     DB-->>KB: 返回相关片段
     KB-->>API: 返回引用结果
     API->>LLM: 组合转写、截图、知识库上下文
-    LLM-->>API: 流式回答 / 复盘分析 / 简历建议
+    LLM-->>API: 流式回答 / 复盘分析 / 简历建议 / 押题报告
     API->>DB: 持久化问答、配置、知识点与求职数据
     API-->>UI: 推送转录、答案、引用、状态更新
 ```
@@ -143,7 +155,7 @@ sequenceDiagram
 | **语音识别** | faster-whisper · 豆包 (Volcengine) · 通用 ASR (OpenAI-compatible) |
 | **LLM** | OpenAI 兼容接口 · 多模型并行 · Think 推理 · 识图 |
 | **存储** | SQLite · 本地简历历史 · 知识库索引 |
-| **桌面** | Electron |
+| **桌面** | Electron · electron-builder / NSIS |
 
 ## 快速开始
 
@@ -204,12 +216,19 @@ python start.py --mode network  # 浏览器模式，默认 http://localhost:1808
 
 - 首次启动如果前端尚未构建，`start.py` 会自动安装并构建前端，因此本机仍需要 Node.js。
 - `python quick-start.py --skip-install` 适合已经构建过前端、想快速打开桌面模式的场景。
-- 只想在浏览器里体验时，可直接用 `--mode network`。
+- 只想在浏览器里体验时，可直接用 `--mode network`；手机连接同一局域网后可直接访问对应地址（默认需要令牌，见启动日志中的二维码/链接）。
 - **AMD 显卡（ROCm）用户**：本地 Whisper 的设备探测已按 ctranslate2 实际支持情况修正，无需额外配置；如遇 STT 加载异常，确认 faster-whisper / ctranslate2 已正确安装即可。
+
+## 手机答题视图
+
+- 桌面端设置页 / 主界面提供局域网二维码，手机扫码即可打开答题视图。
+- 支持「添加到主屏幕」以独立窗口打开（PWA），令牌会同时保存在会话与本地存储，重新打开无需重新扫码。
+- 手机中途加入也能立即看到正在生成的答案与实时转写；上滑可暂停自动跟随，回到底部恢复。
+- 手机端不加载包含模型密钥的完整配置，只复用问答流。
 
 ## 打包与发布 Windows 安装包
 
-本地构建仍使用以下命令：
+本地构建命令：
 
 ```bash
 cd frontend
@@ -236,7 +255,7 @@ git tag vX.Y.Z
 git push origin vX.Y.Z
 ```
 
-Windows workflow 会校验 tag 与 `desktop/package.json` 版本一致，在 `windows-latest` 上构建前端、PyInstaller 后端和 NSIS 安装包，并把 `.exe` 发布到对应 GitHub Release。预发布 tag（例如 `v1.3.0-beta`）会被拒绝。
+Windows workflow 会校验 tag 与 `desktop/package.json` 版本一致，在 `windows-latest` 上构建前端、PyInstaller 后端和 NSIS 安装包，执行打包内容与后端启动冒烟校验，并把 `.exe` 发布到对应 GitHub Release。预发布 tag（例如 `v1.3.0-beta`）会被拒绝。
 
 ### 应用内更新
 
@@ -266,6 +285,8 @@ Windows workflow 会校验 tag 与 `desktop/package.json` 版本一致，在 `wi
 - 构建机需要安装后端依赖和 PyInstaller；脚本会排除与项目无关的重型依赖（torch/pandas/scipy 等）。
 - 安装包未做 Authenticode 签名，Windows SmartScreen 可能提示风险。
 - 若只需验证目录布局，可在 `desktop/` 执行 `npm run dist:dir`。
+
+## 开发
 
 ```bash
 cd frontend && npm run dev
@@ -327,6 +348,7 @@ interview-assistant/
 - **macOS 下 sounddevice 安装失败**：先执行 `brew install portaudio`。
 - **Whisper 模型下载慢**：`base` 已内置在安装包中，无需下载；只有在切换 `small` / `medium` / `large-v3` 时才需要联网，可设置 `export HF_ENDPOINT=https://hf-mirror.com`。
 - **端口冲突**：可改用 `python start.py --port 9090`。
+- **手机打不开答题页**：确认手机与电脑在同一 WiFi，使用设置页展示的局域网地址（带 token）；公司网络隔离客户端互访时会失败。
 
 ## 开源协议与免责
 
@@ -336,3 +358,11 @@ interview-assistant/
 ## 致谢
 
 本项目基于开源项目 [powAu3/interview-assistant](https://github.com/powAu3/interview-assistant)（CC BY-NC 4.0）二次开发与增强，感谢上游作者的贡献。
+
+## 赞赏
+
+若喜欢本项目可以请我喝一杯咖啡：
+
+<p align="center">
+  <img src="docs/assets/wechat-pay.png" alt="微信赞赏码" width="260" />
+</p>
