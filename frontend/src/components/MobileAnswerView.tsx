@@ -16,33 +16,44 @@ export default function MobileAnswerView() {
   const qaPairs = useInterviewStore((s) => s.qaPairs)
   const wsConnected = useInterviewStore((s) => s.wsConnected)
   const colorScheme = useUiPrefsStore((s) => s.colorScheme)
-  const bottomRef = useRef<HTMLDivElement>(null)
+  const scrollRef = useRef<HTMLDivElement>(null)
   const followRef = useRef(true)
 
   const latest = qaPairs.length > 0 ? qaPairs[qaPairs.length - 1] : null
   const answer = latest?.answer ?? ''
   const streaming = latest?.status === 'streaming'
+  const prevQuestionIdRef = useRef<string | undefined>(latest?.id)
 
+  // #root 是 overflow:hidden，本视图自身必须作为滚动容器，否则内容不可滚动。
   useEffect(() => {
+    const el = scrollRef.current
+    if (!el) return
     const onScroll = () => {
-      const doc = document.documentElement
-      followRef.current = doc.scrollHeight - window.innerHeight - window.scrollY <= 80
+      followRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 80
     }
-    window.addEventListener('scroll', onScroll, { passive: true })
-    return () => window.removeEventListener('scroll', onScroll)
+    el.addEventListener('scroll', onScroll, { passive: true })
+    return () => el.removeEventListener('scroll', onScroll)
   }, [])
 
   useEffect(() => {
-    followRef.current = true
-    bottomRef.current?.scrollIntoView?.({ block: 'end' })
-  }, [latest?.id])
-
-  useEffect(() => {
-    if (followRef.current) bottomRef.current?.scrollIntoView?.({ block: 'end' })
-  }, [answer])
+    if (latest?.id !== prevQuestionIdRef.current) {
+      prevQuestionIdRef.current = latest?.id
+      followRef.current = true
+    }
+    const el = scrollRef.current
+    if (!followRef.current || !el) return
+    const frame = requestAnimationFrame(() => {
+      el.scrollTop = el.scrollHeight
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [latest?.id, answer])
 
   return (
-    <div data-testid="mobile-answer-view" className="min-h-dvh bg-bg-primary text-text-primary">
+    <div
+      ref={scrollRef}
+      data-testid="mobile-answer-view"
+      className="h-dvh overflow-y-auto overscroll-contain bg-bg-primary text-text-primary"
+    >
       <header className="sticky top-0 z-10 flex items-center justify-between border-b border-border-subtle bg-bg-primary/95 px-4 py-3 backdrop-blur">
         <span className="text-sm font-semibold">答题视图</span>
         <span className="flex items-center gap-3 text-xs text-text-muted">
@@ -94,7 +105,6 @@ export default function MobileAnswerView() {
             </section>
           </>
         )}
-        <div ref={bottomRef} />
       </main>
     </div>
   )
