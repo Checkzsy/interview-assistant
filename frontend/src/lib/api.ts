@@ -293,7 +293,45 @@ export interface MockInterviewCreateSessionInput {
   planned_question_count: number
 }
 
+export interface PredictionQuestion {
+  ord: number
+  question: string
+  points: string[]
+  category: string
+  difficulty: 'easy' | 'medium' | 'hard'
+}
+
+export interface PredictionReportSummary {
+  id: string
+  created_at: number
+  model: string
+  title: string
+  summary: string
+  question_count: number
+}
+
+export interface PredictionReportDetail {
+  id: string
+  created_at: number
+  jd_text: string
+  resume_summary: string
+  model: string
+  title: string
+  summary: string
+  questions: PredictionQuestion[]
+}
+
 export const api = {
+  predictionGenerate: (jd_text: string) =>
+    request<PredictionReportDetail>('/api/prediction/reports', {
+      method: 'POST', body: JSON.stringify({ jd_text }),
+    }),
+  predictionList: (limit = 20) =>
+    request<{ items: PredictionReportSummary[] }>(`/api/prediction/reports?limit=${limit}`),
+  predictionGet: (id: string) =>
+    request<PredictionReportDetail>(`/api/prediction/reports/${encodeURIComponent(id)}`),
+  predictionDelete: (id: string) =>
+    request<void>(`/api/prediction/reports/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   getConfig: () => request('/api/config'),
   updateConfig: (data: Record<string, any>) =>
     request('/api/config', { method: 'POST', body: JSON.stringify(data) }),

@@ -142,6 +142,37 @@ export interface QAPair {
   errorMessage?: string
 }
 
+export interface InitStreamingAnswer {
+  id: string
+  question: string
+  answer: string
+  think: string
+  source?: string
+  model_name?: string
+}
+
+export interface InitPayload {
+  transcriptions?: string[]
+  transcription_partial?: string
+  candidate_transcriptions?: string[]
+  candidate_answer_segments?: Array<{ text?: unknown; segment_id?: unknown }>
+  qa_pairs?: Array<
+    Partial<QAPair> & {
+      id: string
+      question: string
+      answer: string
+      source?: string
+      model_name?: string
+      vision_verify?: unknown
+    }
+  >
+  streaming_answers?: InitStreamingAnswer[]
+  is_recording?: boolean
+  is_paused?: boolean
+  stt_loaded?: boolean
+  [key: string]: unknown
+}
+
 export interface DeviceItem {
   id: number
   name: string

@@ -122,6 +122,124 @@ describe('useInterviewWS', () => {
     expect(state.qaPairs[1].answer).toContain('part')
   })
 
+  it('hydrates streaming answers from init and completes them with later frames', () => {
+    render(<Harness />)
+    const ws = FakeWebSocket.instances[0]
+
+    act(() => {
+      ws.emitOpen()
+      ws.emitMessage({
+        type: 'init',
+        transcriptions: [],
+        qa_pairs: [{ id: 'q-done', question: '已完成题', answer: '已完成答案', timestamp: 1 }],
+        streaming_answers: [
+          {
+            id: 'q-live',
+            question: '流式题',
+            answer: '已有片段',
+            think: '已有思考',
+            source: 'candidate_mic',
+            model_name: 'demo-model',
+          },
+        ],
+        transcription_partial: '当前说到一半',
+      })
+    })
+
+    let state = useInterviewStore.getState()
+    const streamingQa = state.qaPairs.find((qa) => qa.id === 'q-live')
+    expect(state.transcriptionPartial).toBe('当前说到一半')
+    expect(streamingQa).toMatchObject({
+      id: 'q-live',
+      question: '流式题',
+      answer: '已有片段',
+      thinkContent: '已有思考',
+      questionSource: 'candidate_mic',
+      modelLabel: 'demo-model',
+      status: 'streaming',
+    })
+    expect(state.streamingIds).toEqual(['q-live'])
+    expect(state.currentStreamingId).toBe('q-live')
+
+    act(() => {
+      ws.emitMessage({ type: 'answer_chunk', id: 'q-live', chunk: '+新增' })
+    })
+    act(() => {
+      vi.advanceTimersByTime(80)
+    })
+
+    state = useInterviewStore.getState()
+    expect(state.qaPairs.find((qa) => qa.id === 'q-live')?.answer).toBe('已有片段+新增')
+
+    act(() => {
+      ws.emitMessage({
+        type: 'answer_done',
+        id: 'q-live',
+        question: '流式题',
+        answer: '已有片段+新增+完成',
+        think: '已有思考+完成',
+        model_name: 'demo-model',
+      })
+    })
+
+    state = useInterviewStore.getState()
+    expect(state.qaPairs.find((qa) => qa.id === 'q-live')).toMatchObject({
+      status: 'done',
+      answer: '已有片段+新增+完成',
+      thinkContent: '已有思考+完成',
+    })
+    expect(state.streamingIds).toEqual([])
+    expect(state.currentStreamingId).toBeNull()
+  })
+
+  it('deduplicates streaming answers by id and selects the last as currentStreamingId', () => {
+    render(<Harness />)
+    const ws = FakeWebSocket.instances[0]
+
+    act(() => {
+      ws.emitOpen()
+      ws.emitMessage({
+        type: 'init',
+        transcriptions: [],
+        qa_pairs: [{ id: 'q-1', question: '旧快照', answer: '旧内容', timestamp: 1 }],
+        streaming_answers: [
+          { id: 'q-1', question: '第一条流式', answer: 'A1', think: '', source: 'voice', model_name: 'm1' },
+          { id: 'q-1', question: '重复条目', answer: 'DUP', think: '', source: 'voice', model_name: 'm1' },
+          { id: 'q-2', question: '第二条流式', answer: '', think: '思考中', source: 'manual', model_name: 'm2' },
+        ],
+      })
+    })
+
+    const state = useInterviewStore.getState()
+    expect(state.qaPairs.map((qa) => qa.id)).toEqual(['q-1', 'q-2'])
+    expect(state.qaPairs[0]).toMatchObject({ status: 'streaming', answer: 'A1', isThinking: false })
+    expect(state.qaPairs[1]).toMatchObject({ status: 'streaming', thinkContent: '思考中', isThinking: true })
+    expect(state.streamingIds).toEqual(['q-1', 'q-2'])
+    expect(state.currentStreamingId).toBe('q-2')
+  })
+
+  it('clears stale partial transcription when init reports none', () => {
+    useInterviewStore.setState({ transcriptionPartial: '断线前的残留文字' } as any)
+    render(<Harness />)
+    const ws = FakeWebSocket.instances[0]
+
+    act(() => {
+      ws.emitOpen()
+      ws.emitMessage({
+        type: 'init',
+        is_recording: false,
+        is_paused: false,
+        stt_loaded: true,
+        transcriptions: [],
+        qa_pairs: [],
+        streaming_answers: [],
+        transcription_partial: '',
+      })
+    })
+
+    expect(useInterviewStore.getState().transcriptionPartial).toBe('')
+  })
+
   it('labels generation and persistence answer failures accurately', () => {
     render(<Harness />)
     const ws = FakeWebSocket.instances[0]

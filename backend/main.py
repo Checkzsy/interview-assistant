@@ -32,7 +32,7 @@ from services.stt.factory import (
     shutdown_preparation_lane,
 )
 from api.realtime import ws
-from api import common, assist, analytics, resume, jobs, review, mock_interview
+from api import common, assist, analytics, resume, jobs, review, mock_interview, prediction
 from api import kb as kb_api
 
 setup_logging()
@@ -88,6 +88,7 @@ async def lifespan(app: FastAPI):
     )
 
     mock_interview.init_db()
+    prediction.init_db()
 
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue = asyncio.Queue(maxsize=_BQ_SIZE)
@@ -331,6 +332,7 @@ app.include_router(resume.router, prefix="/api")
 app.include_router(jobs.router, prefix="/api")
 app.include_router(review.router, prefix="/api")
 app.include_router(mock_interview.router, prefix="/api")
+app.include_router(prediction.router, prefix="/api")
 app.include_router(kb_api.router, prefix="/api")
 
 

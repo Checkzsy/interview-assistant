@@ -1,5 +1,22 @@
-import { beforeEach, describe, expect, it } from 'vitest'
+import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { __UI_PREFS_TEST_KEYS, useUiPrefsStore } from './uiPrefsStore'
+
+describe('prediction app mode', () => {
+  it('persists and restores prediction mode while rejecting unknown modes', async () => {
+    localStorage.setItem('ia_app_mode', 'prediction')
+    vi.resetModules()
+    const { useUiPrefsStore: restored } = await import('./uiPrefsStore')
+    expect(restored.getState().appMode).toBe('prediction')
+    restored.getState().setAppMode('assist')
+    restored.getState().setAppMode('prediction')
+    expect(localStorage.getItem('ia_app_mode')).toBe('prediction')
+    localStorage.setItem('ia_app_mode', 'invalid-mode')
+    vi.resetModules()
+    const { useUiPrefsStore: fallback } = await import('./uiPrefsStore')
+    expect(fallback.getState().appMode).toBe('assist')
+    localStorage.clear()
+  })
+})
 
 describe('uiPrefsStore overlay state sync', () => {
   beforeEach(() => {

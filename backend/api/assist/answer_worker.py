@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import re
 import time
+import weakref
 from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
+from api.assist import streaming_registry
 from core.config import get_config
 from core.session import get_session, conversation_lock
 from services.stt import classify_followup, normalize_transcription_for_analysis
@@ -682,14 +684,38 @@ def process_question_parallel(
     sess_v: int,
     deps: AnswerWorkerDeps,
 ):
+    qa_id = f"qa-{seq}-{int(time.time() * 1000)}"
+    try:
+        return _process_question_parallel(task, seq, model_idx, sess_v, deps, qa_id)
+    except BaseException:
+        streaming_registry.clear(qa_id)
+        raise
+
+
+def _process_question_parallel(
+    task: TaskPayload,
+    seq: int,
+    model_idx: int,
+    sess_v: int,
+    deps: AnswerWorkerDeps,
+    qa_id: str,
+):
     question_text, image, manual_input, source, meta = task
     exam_preflight_id = str(meta.get("exam_preflight_id") or "") if meta.get("exam_preflight") else ""
-    qa_id = f"qa-{seq}-{int(time.time() * 1000)}"
 
     def _broadcast(data: dict) -> None:
+        event_type = data.get("type")
+        if event_type == "answer_chunk":
+            streaming_registry.append_answer(qa_id, data["chunk"])
+        elif event_type == "answer_think_chunk":
+            streaming_registry.append_think(qa_id, data["chunk"])
         if exam_preflight_id:
             data = {**data, "exam_preflight_id": exam_preflight_id}
-        deps.broadcast(data)
+        try:
+            deps.broadcast(data)
+        finally:
+            if event_type in {"answer_done", "answer_error", "answer_cancelled"}:
+                streaming_registry.clear(qa_id)
         if exam_preflight_id:
             try:
                 from .exam_test import record_exam_preflight_answer_event
@@ -958,6 +984,13 @@ def process_question_parallel(
         is_followup,
         question_text[:120],
     )
+    streaming_registry.register(
+        qa_id,
+        display_question,
+        source,
+        model_cfg.name,
+        is_active=lambda: deps.is_session_current(sess_v) and not deps.abort_check(),
+    )
     _broadcast(
         {
             "type": "answer_start",
@@ -1143,6 +1176,7 @@ def process_question_parallel(
 
     def _commit():
         if not deps.is_session_current(sess_v):
+            streaming_registry.clear(qa_id)
             return
         session = get_session()
         if exam_preflight_id:
@@ -1276,4 +1310,5 @@ def process_question_parallel(
                 "message": "答案保存失败",
             })
 
+    weakref.finalize(_commit, streaming_registry.clear, qa_id)
     deps.flush_commit(seq, _commit)

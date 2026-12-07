@@ -107,6 +107,9 @@ export function useInterviewWS(active = true) {
     switch (msg.type) {
       case 'init':
         s.setInitData(msg as Parameters<typeof s.setInitData>[0])
+        if (typeof msg.transcription_partial === 'string') {
+          s.setTranscriptionPartial(msg.transcription_partial)
+        }
         if (msg.stt_preparation) {
           s.applySttPreparation(
             msg.stt_preparation as Parameters<typeof s.applySttPreparation>[0],

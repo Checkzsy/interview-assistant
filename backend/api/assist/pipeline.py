@@ -93,6 +93,7 @@ _dispatch_lock = threading.Lock()
 _asr_state_lock = threading.RLock()
 _in_flight_tasks: dict[int, tuple[int, TaskPayload]] = {}
 _task_session_version = 0
+_partial_transcription = ""
 _latest_asr_turn_id = 0
 
 _commit_buffer: dict[int, Callable[[], None]] = {}
@@ -552,6 +553,33 @@ def _iter_vad_feed_chunks(audio_chunk: np.ndarray):
 # ---------------------------------------------------------------------------
 # Generation control
 # ---------------------------------------------------------------------------
+
+def get_partial_transcription() -> str:
+    """读取当前面试官部分转写快照。"""
+    return _partial_transcription
+
+
+def _set_partial_transcription(text: str) -> None:
+    global _partial_transcription
+    _partial_transcription = text
+
+
+def _publish_partial_transcription(group: _RecordingGroup, text: str) -> None:
+    """仅当前组且未停止/暂停时更新并广播部分转写，避免旧组迟到结果上屏。"""
+    with _recording_lock:
+        if not _group_is_current(group) or group.stop_event.is_set() or group.pause_event.is_set():
+            return
+        _set_partial_transcription(text)
+        broadcast({"type": "transcription_partial", "text": text})
+
+
+def _clear_partial_transcription(group: _RecordingGroup) -> None:
+    with _recording_lock:
+        if not _group_is_current(group):
+            return
+        _set_partial_transcription("")
+        broadcast({"type": "transcription_partial", "text": ""})
+
 
 def _bump_generation():
     global _answer_generation
@@ -1049,6 +1077,7 @@ def stop_interview_loop():
         if not _group_is_current(group):
             return
         group.stop_event.set()
+        _set_partial_transcription("")
         group.pause_event.clear()
         group.candidate_flush_event.set()
         _stop_capture_compat(group.capture, owner="assist", clear_queue=False)
@@ -1152,7 +1181,9 @@ def stop_interview_loop():
 
 
 def pause_interview():
-    _pause_event.set()
+    with _recording_lock:
+        _pause_event.set()
+        _set_partial_transcription("")
     _candidate_flush_event.set()
     _stop_capture_compat(audio_capture, owner="assist", clear_queue=False)
     _stop_capture_compat(_candidate_audio_capture, owner="assist-candidate", clear_queue=False)
@@ -1474,6 +1505,7 @@ def _run_interview_worker(group: _RecordingGroup):
         if not _group_is_current(group):
             return
         _set_interviewer_runtime(runtime)
+        _set_partial_transcription("")
 
     engine = _prepare_main_engine(cfg, engine, broadcast)
     if not _group_is_current(group) or group.stop_event.is_set():
@@ -1502,7 +1534,7 @@ def _run_interview_worker(group: _RecordingGroup):
 
     def _streaming_on_partial(text: str) -> None:
         if text:
-            broadcast({"type": "transcription_partial", "text": text})
+            _publish_partial_transcription(group, text)
 
     def _cancel_streaming() -> None:
         nonlocal streaming
@@ -1512,7 +1544,7 @@ def _run_interview_worker(group: _RecordingGroup):
             except Exception:
                 pass
             streaming = None
-        broadcast({"type": "transcription_partial", "text": ""})
+        _clear_partial_transcription(group)
 
     # gc.collect() 之前直接放在主 ASR 循环里 (每 60s 同步执行),
     # 大堆下单次 50~500ms, 期间无法读音频可能丢块。改成独立 daemon 线程,
@@ -1653,6 +1685,9 @@ def _run_interview_worker(group: _RecordingGroup):
                         except Exception as e:
                             _elog.warning("doubao streaming finish failed: %s", e)
                         streaming = None
+                        with _recording_lock:
+                            if _group_is_current(group):
+                                _set_partial_transcription("")
                         broadcast({"type": "transcription_partial", "text": ""})
                     flush_reason = getattr(vad, "last_flush_reason", None) or "silence"
                     segment_ended_mono = sub_ended_mono

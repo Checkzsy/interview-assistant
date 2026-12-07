@@ -28,6 +28,7 @@ const MockInterview = lazy(() => import('@/components/MockInterview'))
 const KnowledgeMap = lazy(() => import('@/components/KnowledgeMap'))
 const ResumeOptimizer = lazy(() => import('@/components/ResumeOptimizer'))
 const JobTracker = lazy(() => import('@/components/JobTracker'))
+const PredictionReport = lazy(() => import('@/components/PredictionReport'))
 
 const APP_MODE_TABS = [
   ['assist', '实时辅助'],
@@ -36,6 +37,7 @@ const APP_MODE_TABS = [
   ['knowledge', '能力分析'],
   ['resume-opt', '简历优化'],
   ['job-tracker', '求职看板'],
+  ['prediction', '押题报告'],
 ] as const
 
 export default function App() {
@@ -650,6 +652,12 @@ export default function App() {
       {appMode === 'job-tracker' && (
         <Suspense fallback={<div className="flex-1 flex items-center justify-center text-sm text-text-muted">加载求职看板中…</div>}>
           <JobTracker />
+        </Suspense>
+      )}
+
+      {appMode === 'prediction' && (
+        <Suspense fallback={<div className="flex-1 flex items-center justify-center text-sm text-text-muted">加载押题报告中…</div>}>
+          <PredictionReport />
         </Suspense>
       )}
 
