@@ -12,6 +12,7 @@ const { buildBlockMap } = require('app-builder-lib/out/targets/blockmap/blockmap
 const { validateReleaseArtifacts, sha512Base64 } = require('./release-artifacts');
 
 const VERSION = '1.2.3';
+const ARTIFACT_TEMPLATE = 'Peanuts.DS.Setup.${version}.exe';
 
 function deterministicBytes(len, seedInit) {
   const buffer = Buffer.alloc(len);
@@ -27,8 +28,11 @@ async function makeDist({ extraSize = null, seed = 7 } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ia-release-'));
   const dist = path.join(dir, 'dist');
   fs.mkdirSync(dist);
-  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ version: VERSION }));
-  const name = `Interview.Assistant.Setup.${VERSION}.exe`;
+  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({
+    version: VERSION,
+    build: { nsis: { artifactName: ARTIFACT_TEMPLATE } },
+  }));
+  const name = ARTIFACT_TEMPLATE.replace('${version}', VERSION);
   const exe = path.join(dist, name);
   const bytes = Buffer.concat([deterministicBytes(300 * 1024, seed), extraSize ? Buffer.alloc(extraSize, 3) : Buffer.alloc(0)]);
   fs.writeFileSync(exe, bytes);
@@ -70,6 +74,23 @@ test('rejects a metadata sha512 that does not describe the installer', async (t)
   t.after(() => fs.rmSync(fixture.dir, { recursive: true, force: true }));
   fixture.write({ sha512: 'A'.repeat(86) + '==' });
   await assert.rejects(validateReleaseArtifacts({ distDir: fixture.dist, version: VERSION }), /sha512/);
+});
+
+test('rejects a package.json whose artifact name has no ${version} placeholder', async (t) => {
+  const fixture = await makeDist();
+  t.after(() => fs.rmSync(fixture.dir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(fixture.dir, 'package.json'), JSON.stringify({
+    version: VERSION,
+    build: { nsis: { artifactName: 'Peanuts.DS.Setup.exe' } },
+  }));
+  await assert.rejects(validateReleaseArtifacts({ distDir: fixture.dist, version: VERSION }), /artifactName/);
+});
+
+test('rejects a package.json without an nsis artifact template', async (t) => {
+  const fixture = await makeDist();
+  t.after(() => fs.rmSync(fixture.dir, { recursive: true, force: true }));
+  fs.writeFileSync(path.join(fixture.dir, 'package.json'), JSON.stringify({ version: VERSION }));
+  await assert.rejects(validateReleaseArtifacts({ distDir: fixture.dist, version: VERSION }), /artifactName/);
 });
 
 test('rejects a tag/version mismatch', async (t) => {

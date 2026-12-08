@@ -1,4 +1,4 @@
-# 智能面试学习辅助助手
+# Peanuts DS
 
 实时听题、自动作答的桌面面试辅助工具。你负责听题和临场发挥，它负责转写、检索、生成回答，并在需要时把问答框挂到屏幕边上。
 
@@ -270,7 +270,7 @@ Windows workflow 会校验 tag 与 `desktop/package.json` 版本一致，在 `wi
 
 ### 安装覆盖与数据保留
 
-当前安装身份必须保持不变：`appId` 为 `com.interviewassistant.desktop`，`productName` 为 `Interview Assistant`，NSIS 为 `oneClick: false`、`perMachine: false`。在这些值不变且版本号递增时，新版 EXE 会按同一 per-user 安装身份升级原安装，而不是创建并存安装。安装向导会从注册表 `InstallLocation` 读到已有安装目录并作为默认值，因此「同位置升级」是默认路径。
+升级身份由 `appId` 与包名决定：`appId` 固定为 `com.interviewassistant.desktop`，包名固定为 `interview-assistant-desktop`（`userData` 目录名），NSIS 为 `oneClick: false`、`perMachine: false`。`productName`（当前为 `Peanuts DS`）只影响安装目录、开始菜单与安装包文件名，可以随版本更名。在该身份不变且版本号递增时，新版 EXE 会按同一 per-user 安装身份升级原安装，而不是创建并存安装。安装向导会从注册表 `InstallLocation` 读到已有安装目录并作为默认值，因此「同位置升级」是默认路径。
 
 运行时数据与配置（包括快捷键）写入 Electron `userData` 目录，不写入安装目录，因此升级和换安装位置都保留这些数据：卸载器始终带 `--updated`，且项目未定义 `DELETE_APP_DATA_ON_UNINSTALL`，`config.json` 与五个 SQLite 库不会随旧安装目录一起删除。首次发布或修改安装配置后，请按 [`docs/release/windows-upgrade-checklist.md`](docs/release/windows-upgrade-checklist.md) 在真实 Windows 环境验证覆盖安装和数据保留；静态测试不能替代该验证。
 

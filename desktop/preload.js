@@ -26,6 +26,7 @@ contextBridge.exposeInMainWorld('electronAPI', {
   overlayDragStart: () => ipcRenderer.sendSync('overlay-drag-start'),
   overlayDragEnd: () => ipcRenderer.send('overlay-drag-end'),
   getOverlayState: () => ipcRenderer.invoke('get-overlay-state'),
+  openExternal: (url) => ipcRenderer.invoke('open-external', url),
   getUpdaterState: () => ipcRenderer.invoke('updater:get-state'),
   checkForUpdate: () => ipcRenderer.invoke('updater:check'),
   downloadUpdate: () => ipcRenderer.invoke('updater:download'),

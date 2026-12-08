@@ -1,8 +1,8 @@
 {
   "name": "interview-assistant-desktop",
-  "version": "1.4.12",
-  "description": "智能面试学习辅助助手 - Electron 桌面端",
-  "appDisplayName": "智能面试学习辅助助手",
+  "version": "1.4.13",
+  "description": "Peanuts DS - 智能面试学习辅助助手（Electron 桌面端）",
+  "appDisplayName": "Peanuts DS",
   "main": "bootstrap.js",
   "scripts": {
     "start": "electron .",
@@ -19,7 +19,7 @@
   },
   "build": {
     "appId": "com.interviewassistant.desktop",
-    "productName": "Interview Assistant",
+    "productName": "Peanuts DS",
     "directories": {
       "output": "dist"
     },
@@ -44,6 +44,7 @@
       "runtimePaths.js",
       "app-title.json",
       "icon.png",
+      "tray-icon.png",
       "assets/tray/*.png",
       "updater.js",
       "updater-ipc.js",
@@ -67,7 +68,8 @@
     "win": {
       "target": [
         "nsis"
-      ]
+      ],
+      "icon": "icon.ico"
     },
     "electronLanguages": [
       "zh-CN",
@@ -78,7 +80,7 @@
       "perMachine": false,
       "allowToChangeInstallationDirectory": true,
       "include": "nsis/installer.nsh",
-      "artifactName": "Interview.Assistant.Setup.${version}.exe"
+      "artifactName": "Peanuts.DS.Setup.${version}.exe"
     },
     "publish": [
       {

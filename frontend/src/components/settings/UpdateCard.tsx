@@ -29,6 +29,30 @@ function formatProgress(state: UpdaterState): string {
 
 const SILENT_INSTALL_KEY = 'ia_update_silent_install'
 
+/** 应用内更新失败时的手动下载入口：固定指向本仓库最新发布页。 */
+const RELEASES_PAGE_URL = 'https://github.com/Checkzsy/interview-assistant/releases/latest'
+
+function openReleasesPage() {
+  const api = window.electronAPI
+  if (api?.openExternal) {
+    void api.openExternal(RELEASES_PAGE_URL)
+    return
+  }
+  window.open(RELEASES_PAGE_URL, '_blank', 'noopener')
+}
+
+function ManualDownloadLink() {
+  return (
+    <button
+      type="button"
+      onClick={openReleasesPage}
+      className="text-[11px] text-accent-blue underline-offset-2 hover:underline"
+    >
+      应用内更新失败？手动下载安装包
+    </button>
+  )
+}
+
 /** 本机偏好：更新时静默升级到现有位置，还是弹安装向导让用户选位置。 */
 function readSilentInstall(): boolean {
   try {
@@ -135,6 +159,9 @@ export default function UpdateCard() {
               <p className="text-[11px] text-accent-amber">{state.install.reason}</p>
             )}
             {state.installError && <p className="text-[11px] text-accent-red">{state.installError}</p>}
+            {(state.download.status === 'error' || state.install.blocked || Boolean(state.installError)) && (
+              <ManualDownloadLink />
+            )}
           </div>
         ) : (
           <div className="flex items-center justify-between gap-2">
@@ -152,6 +179,7 @@ export default function UpdateCard() {
             </button>
           </div>
         )}
+        {!hasUpdate && state.checkError && <ManualDownloadLink />}
 
         {detailsOpen && state.asset && (
           <div className="rounded-lg bg-bg-tertiary/40 border border-bg-hover/50 px-3 py-2 text-[11px] text-text-muted space-y-1">

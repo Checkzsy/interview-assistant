@@ -24,6 +24,7 @@ describe('UpdateCard', () => {
 
   const setElectronAPI = () => {
     ;(window as any).electronAPI = {
+      openExternal: vi.fn(async () => ({ ok: true })),
       getUpdaterState: vi.fn(async () => updaterState),
       checkForUpdate: vi.fn(async () => updaterState),
       downloadUpdate: vi.fn(async () => updaterState),
@@ -82,6 +83,27 @@ describe('UpdateCard', () => {
     expect(screen.getAllByText(/安装包校验失败，请重新下载/).length).toBeGreaterThan(0)
   })
 
+  it('offers a manual download link when the in-app download fails', async () => {
+    updaterState = makeState({
+      download: {
+        status: 'error', received: 0, total: 0, error: '网络中断', downloadedPath: null,
+        targetVersion: 'v1.2.0', targetId: '["1.2.0","x.exe"]',
+      },
+    })
+    setElectronAPI()
+    render(<UpdateCard />)
+    fireEvent.click(await screen.findByRole('button', { name: /手动下载安装包/ }))
+    await waitFor(() => expect((window as any).electronAPI.openExternal)
+      .toHaveBeenCalledWith('https://github.com/Checkzsy/interview-assistant/releases/latest'))
+  })
+
+  it('offers a manual download link when the update check fails', async () => {
+    updaterState = makeState({ hasUpdate: false, latest: null, checkError: '网络不可用' })
+    setElectronAPI()
+    render(<UpdateCard />)
+    expect(await screen.findByRole('button', { name: /手动下载安装包/ })).toBeInTheDocument()
+  })
+
   it('triggers download on button click and progresses to install', async () => {
     updaterState = makeState()
     setElectronAPI()
@@ -113,6 +135,7 @@ describe('UpdateCard install mode', () => {
       },
     })
     const api = {
+      openExternal: vi.fn(async () => ({ ok: true })),
       getUpdaterState: vi.fn(async () => state),
       checkForUpdate: vi.fn(async () => state),
       downloadUpdate: vi.fn(async () => state),
@@ -139,6 +162,7 @@ describe('UpdateCard install mode', () => {
       install: { blocked: true, reason: '当前安装包不是已检查的版本' },
     })
     const api = {
+      openExternal: vi.fn(async () => ({ ok: true })),
       getUpdaterState: vi.fn(async () => state),
       checkForUpdate: vi.fn(async () => state),
       downloadUpdate: vi.fn(async () => state),

@@ -40,6 +40,7 @@ declare global {
       onConfigUpdated?: (callback: (payload: Record<string, unknown>) => void) => (() => void)
       removeOverlayStateListener?: (listener?: (...args: unknown[]) => void) => void
       // 更新模块（Electron 桌面版专属；浏览器模式不存在 electronAPI）
+      openExternal?: (url: string) => Promise<{ ok: boolean; error?: string }>
       getUpdaterState?: () => Promise<UpdaterState>
       checkForUpdate?: () => Promise<UpdaterState>
       downloadUpdate?: () => Promise<UpdaterState>

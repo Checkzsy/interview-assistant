@@ -156,9 +156,11 @@ Releases are tag-driven via `.github/workflows/release-windows.yml`: bump `deskt
 `version`, commit, then push a tag that **exactly** matches (`vX.Y.Z`). The workflow throws if the tag
 and package version disagree, and pre-release tags like `v1.3.0-beta` are rejected outright.
 
-The NSIS install identity must not change — `appId: com.interviewassistant.desktop`,
-`productName: Interview Assistant`, `oneClick: false`, `perMachine: false`. Altering any of them makes
-the next installer create a parallel install instead of upgrading, orphaning the user's `userData`.
+The NSIS install identity is the `appId` (`com.interviewassistant.desktop`) plus the package name
+(`interview-assistant-desktop`, which names the `userData` folder), with `oneClick: false` and
+`perMachine: false`. Altering the appId or package name makes the next installer create a parallel
+install instead of upgrading, orphaning the user's `userData`. `productName` (currently `Peanuts DS`)
+is display-only and may change; an upgrade keeps the directory recorded in the uninstall registry.
 `docs/release/windows-upgrade-checklist.md` covers the real-Windows verification that static tests
 cannot replace.
 

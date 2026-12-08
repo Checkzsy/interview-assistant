@@ -117,7 +117,7 @@ function statusPayload(preparation, phase = 'downloading') {
 
 async function openSpeechSettings(page) {
   await page.goto('/')
-  await expect(page.getByRole('heading', { name: '学习助手' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Peanuts DS' })).toBeVisible()
   await page.getByRole('button', { name: '打开设置' }).click()
   const speechTab = page.getByRole('button', { name: '语音', exact: true })
   await speechTab.click()
@@ -361,7 +361,7 @@ test.describe('STT switch: saved small -> medium preparation', () => {
     // Closing must be immediate: the pending download is a backend task, not a
     // modal operation, so the drawer cannot hang on it.
     await page.getByRole('button', { name: '关闭', exact: true }).click()
-    await expect(page.getByRole('heading', { name: '学习助手' })).toBeVisible()
+    await expect(page.getByRole('heading', { name: 'Peanuts DS' })).toBeVisible()
 
     // No polling once the panel is unmounted (same rule as the unit test).
     const callsAtUnmount = calls.status
