@@ -40,6 +40,8 @@ test('desktop package defines a safe electron-builder layout', () => {
   assert.deepStrictEqual(build.win.target, ['nsis'])
   assert.strictEqual(build.nsis.oneClick, false)
   assert.strictEqual(build.nsis.perMachine, false)
+  assert.deepStrictEqual(build.electronLanguages, ['zh-CN', 'en-US'])
+  assert.strictEqual(build.compression, 'maximum')
 })
 
 test('NSIS installer lets the user pick the installation directory', () => {

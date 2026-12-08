@@ -75,6 +75,21 @@ test('Windows release workflow validates the packaged app before publishing', ()
   assert.match(source, /working-directory: desktop\s+shell: pwsh\s+run: \|\s+node verify-packaged-app\.js --version \(\$env:GITHUB_REF_NAME\.Substring\(1\)\)/);
 });
 
+test('Windows release workflow reports packaged sizes after validation and before upload or publishing', () => {
+  const source = fs.readFileSync(workflowPath, 'utf8');
+  const reportIndex = source.indexOf('- name: Report packaged size breakdown');
+  assert.ok(reportIndex > source.indexOf('npm run dist'), 'size report must follow packaging');
+  assert.ok(reportIndex > source.indexOf('node verify-packaged-app.js'), 'size report must follow packaged app validation');
+  assert.ok(source.indexOf('uses: actions/upload-artifact@v4') > reportIndex, 'size report must precede upload');
+  assert.ok(source.indexOf('softprops/action-gh-release') > reportIndex, 'size report must precede publishing');
+  assert.match(source, /- name: Report packaged size breakdown\s+shell: pwsh\s+working-directory: desktop\s+run: \|\s+node scripts\/report-package-size\.js build\/backend\s+node scripts\/report-package-size\.js dist\/win-unpacked/);
+});
+
+test('desktop CI runs the package size report tests explicitly', () => {
+  const source = fs.readFileSync(path.join(__dirname, '..', '.github', 'workflows', 'ci.yml'), 'utf8');
+  assert.match(source, /node --test[^\n]*\breport-package-size\.test\.js\b/);
+});
+
 test('Windows release workflow smoke-tests the packaged capture worker before publishing', () => {
   const source = fs.readFileSync(workflowPath, 'utf8');
   const distIndex = source.indexOf('npm run dist');

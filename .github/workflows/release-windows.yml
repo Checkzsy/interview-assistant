@@ -91,6 +91,13 @@ jobs:
         run: |
           node verify-packaged-app.js --version ($env:GITHUB_REF_NAME.Substring(1))
 
+      - name: Report packaged size breakdown
+        shell: pwsh
+        working-directory: desktop
+        run: |
+          node scripts/report-package-size.js build/backend
+          node scripts/report-package-size.js dist/win-unpacked
+
       - name: Smoke-test packaged backend managed startup
         working-directory: desktop
         shell: pwsh
