@@ -73,7 +73,6 @@
       "zh-CN",
       "en-US"
     ],
-    "compression": "maximum",
     "nsis": {
       "oneClick": false,
       "perMachine": false,
