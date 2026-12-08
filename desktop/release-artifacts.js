@@ -42,9 +42,15 @@ function assertIntegrityMatches(metadataSha512, recomputed, label) {
 }
 
 async function validateReleaseArtifacts({ distDir, version }) {
-  const packageVersion = JSON.parse(fs.readFileSync(path.join(distDir, '..', 'package.json'), 'utf8')).version;
-  if (version !== packageVersion) throw new Error(`tag version ${version} does not match desktop/package.json ${packageVersion}`);
-  const exePath = path.join(distDir, `Interview.Assistant.Setup.${version}.exe`);
+  const pkg = JSON.parse(fs.readFileSync(path.join(distDir, '..', 'package.json'), 'utf8'));
+  if (version !== pkg.version) throw new Error(`tag version ${version} does not match desktop/package.json ${pkg.version}`);
+  // The installer name comes from the same template electron-builder uses, so a
+  // product rename cannot silently desynchronise the gate from the uploaded file.
+  const template = pkg.build && pkg.build.nsis && pkg.build.nsis.artifactName;
+  if (typeof template !== 'string' || !template.includes('${version}')) {
+    throw new Error('desktop/package.json build.nsis.artifactName must contain ${version}');
+  }
+  const exePath = path.join(distDir, template.replace(/\$\{version\}/g, version));
   const metadataPath = path.join(distDir, 'latest.yml');
   if (!fs.existsSync(exePath)) throw new Error(`installer not found: ${exePath}`);
   if (!fs.existsSync(metadataPath)) throw new Error(`metadata not found: ${metadataPath}`);

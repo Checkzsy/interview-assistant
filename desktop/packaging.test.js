@@ -12,7 +12,11 @@ test('desktop package defines a safe electron-builder layout', () => {
   const build = pkg.build
   assert.ok(build)
   assert.strictEqual(build.appId, 'com.interviewassistant.desktop')
-  assert.strictEqual(build.productName, 'Interview Assistant')
+  assert.strictEqual(build.productName, 'Peanuts DS')
+  assert.strictEqual(pkg.appDisplayName, 'Peanuts DS')
+  assert.strictEqual(build.win.icon, 'icon.ico')
+  assert.ok(build.files.includes('icon.png'), 'window/taskbar icon must ship inside the app')
+  assert.ok(build.files.includes('tray-icon.png'), 'tray icon must ship inside the app')
   assert.deepStrictEqual(build.directories, { output: 'dist' })
   for (const file of ['main.js', 'preload.js', 'runtimePaths.js', 'updater-notify.js', 'update-transport.js', 'overlayInput.js', 'shortcutRegistry.js', 'bootstrap.js', 'singleInstance.js', 'log-redact.js', 'fatal-log.js', 'backend-lifecycle.js']) {
     assert.ok(build.files.includes(file), `${file} must ship inside the app`)
@@ -26,7 +30,7 @@ test('desktop package defines a safe electron-builder layout', () => {
   // GitHub publish target + a fixed artifact name keep metadata, upload and the
   // actual file name in agreement (the SDK resolves latest.yml by that name).
   assert.deepStrictEqual(build.publish, [{ provider: 'github', owner: 'Checkzsy', repo: 'interview-assistant' }])
-  assert.strictEqual(build.nsis.artifactName, 'Interview.Assistant.Setup.${version}.exe')
+  assert.strictEqual(build.nsis.artifactName, 'Peanuts.DS.Setup.${version}.exe')
 
   const resources = build.extraResources
   assert.ok(resources.some((item) => item.to === 'backend'))
@@ -47,10 +51,10 @@ test('NSIS installer lets the user pick the installation directory', () => {
   const pkg = require('./package.json')
 
   assert.strictEqual(pkg.build.nsis.allowToChangeInstallationDirectory, true)
-  // Upgrade identity must not change, or the next installer creates a parallel
-  // install and orphans the existing userData directory.
+  // The appId (NSIS upgrade code) and the package name (userData folder) are the
+  // upgrade identity; productName may change without creating a parallel install.
   assert.strictEqual(pkg.build.appId, 'com.interviewassistant.desktop')
-  assert.strictEqual(pkg.build.productName, 'Interview Assistant')
+  assert.strictEqual(pkg.build.productName, 'Peanuts DS')
   assert.strictEqual(pkg.build.nsis.oneClick, false)
   assert.strictEqual(pkg.build.nsis.perMachine, false)
 })
@@ -135,6 +139,24 @@ test('every first-party module transitively required by the entry points ships',
   }
   assert.deepStrictEqual(missing, [], 'build.files must include every first-party runtime module')
   assert.ok(seen.has('update-transport.js'), 'updater transport must be reachable from the packaged entry points')
+})
+
+test('application icon assets are present and match the display name', () => {
+  const pkg = require('./package.json')
+  const title = require('./app-title.json')
+  assert.strictEqual(title.appDisplayName, pkg.appDisplayName, 'app-title.json must track package.json')
+
+  const ico = fs.readFileSync(path.join(__dirname, 'icon.ico'))
+  assert.strictEqual(ico.readUInt16LE(2), 1, 'icon.ico must be a Windows icon resource')
+  assert.ok(ico.readUInt16LE(4) >= 4, 'icon.ico must embed several sizes for taskbar and installer')
+
+  const pngSize = (file) => {
+    const png = fs.readFileSync(path.join(__dirname, file))
+    assert.deepStrictEqual([...png.subarray(1, 4)], [0x50, 0x4e, 0x47], `${file} must be a PNG`)
+    return [png.readUInt32BE(16), png.readUInt32BE(20)]
+  }
+  assert.deepStrictEqual(pngSize('icon.png'), [256, 256])
+  assert.deepStrictEqual(pngSize('tray-icon.png'), [32, 32])
 })
 
 test('bundled model weights stay out of git', () => {

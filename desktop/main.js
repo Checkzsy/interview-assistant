@@ -1,4 +1,4 @@
-const { app, BrowserWindow, globalShortcut, Tray, Menu, nativeImage, ipcMain, screen, clipboard } = require('electron');
+const { app, BrowserWindow, globalShortcut, Tray, Menu, nativeImage, ipcMain, screen, clipboard, shell } = require('electron');
 const { spawn } = require('child_process');
 const { createClipboardWatcher } = require('./clipboard-watch');
 const os = require('os');
@@ -93,7 +93,7 @@ function loadAppDisplayName() {
   if (pkg.appDisplayName && String(pkg.appDisplayName).trim()) {
     return String(pkg.appDisplayName).trim();
   }
-  return '学习助手';
+  return 'Peanuts DS';
 }
 
 const APP_DISPLAY_NAME = loadAppDisplayName();
@@ -611,6 +611,7 @@ function createWindow() {
     minWidth: 800,
     minHeight: 500,
     title: APP_DISPLAY_NAME,
+    icon: path.join(__dirname, 'icon.png'),
     frame: false,
     show: false,
     backgroundColor: '#0f1115',
@@ -994,14 +995,14 @@ function applyTrayIconMode(mode) {
   if (tray) {
     tray.setImage(createTrayIconImage(nativeImage, {
       mode: trayIconMode,
-      iconPath: path.join(__dirname, 'icon.png'),
+      iconPath: path.join(__dirname, 'tray-icon.png'),
       disguiseDir: path.join(__dirname, 'assets', 'tray'),
     }));
   }
 }
 
 function createTray() {
-  const iconPath = path.join(__dirname, 'icon.png');
+  const iconPath = path.join(__dirname, 'tray-icon.png');
   trayIconMode = loadTrayIconMode(app.getPath('userData'));
   const icon = createTrayIconImage(nativeImage, {
     mode: trayIconMode,
@@ -1417,6 +1418,17 @@ ipcMain.handle('updater:download', () => buildUpdateController().download());
 ipcMain.handle('updater:install', async (_event, options) => {
   const result = await buildUpdateController().install(options);
   return result;
+});
+
+// 只允许打开本仓库的发布页面，避免渲染进程把任意 URL 交给系统浏览器。
+const EXTERNAL_URL_ALLOWLIST = [/^https:\/\/github\.com\/Checkzsy\/interview-assistant(\/|$)/];
+ipcMain.handle('open-external', (_event, url) => {
+  const target = typeof url === 'string' ? url : '';
+  if (!EXTERNAL_URL_ALLOWLIST.some((pattern) => pattern.test(target))) {
+    return { ok: false, error: 'blocked url' };
+  }
+  shell.openExternal(target);
+  return { ok: true };
 });
 
 ipcMain.handle('show-window', () => revealMainWindow());

@@ -301,10 +301,12 @@ export default function App() {
       <header className="app-drag-region header-gradient flex flex-row items-center justify-between gap-2 px-3 md:px-5 py-2.5 flex-shrink-0 min-w-0">
         <div className="flex items-center gap-2 md:gap-2.5 flex-shrink min-w-0 overflow-hidden">
           <div className="flex items-center gap-2">
-            <div className="w-7 h-7 rounded-lg bg-gradient-to-br from-accent-blue/20 to-accent-blue/5 flex items-center justify-center border border-accent-blue/10">
-              <span className="text-sm">🎙️</span>
-            </div>
-            <h1 className="text-sm font-bold hidden lg:block flex-shrink-0 tracking-tight">学习助手</h1>
+            <img
+              src="/icon.png"
+              alt=""
+              className="w-7 h-7 rounded-lg object-cover border border-accent-blue/10"
+            />
+            <h1 className="text-sm font-bold hidden lg:block flex-shrink-0 tracking-tight">Peanuts DS</h1>
           </div>
 
           <div className="relative ml-1 md:hidden" ref={moduleMenuRef}>

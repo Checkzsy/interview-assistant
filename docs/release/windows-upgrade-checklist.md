@@ -6,8 +6,8 @@
 
 - [ ] `desktop/package.json` 的 `version` 是稳定的 `X.Y.Z` 版本。
 - [ ] 发布 tag 使用完全匹配的 `vX.Y.Z`，没有 `-beta`、`-rc` 等预发布后缀。
-- [ ] `build.appId` 保持 `com.interviewassistant.desktop`。
-- [ ] `build.productName` 保持 `Interview Assistant`。
+- [ ] `build.appId` 保持 `com.interviewassistant.desktop`，包名保持 `interview-assistant-desktop`。
+- [ ] `build.productName` 为 `Peanuts DS`（显示名可改；升级身份由 appId 与包名决定）。
 - [ ] `build.nsis.oneClick` 保持 `false`，`build.nsis.perMachine` 保持 `false`。
 - [ ] Windows Release workflow 成功完成，GitHub Release 中存在且只有一个本次构建的 `.exe`。
 - [ ] Release workflow 的“Validate published update metadata against the installer”步骤通过；该步骤会用 EXE 实际字节重算 `latest.yml` 的 sha512 和 blockmap 每块校验。失败即不得发布。
@@ -21,12 +21,12 @@
 
 ## 覆盖安装验证
 
-1. [ ] 安装上一稳定版本 EXE，记录安装目录（通常是 `%LOCALAPPDATA%\\Programs\\Interview Assistant`）。
+1. [ ] 安装上一稳定版本 EXE，记录安装目录（全新安装默认 `%LOCALAPPDATA%\\Programs\\Peanuts DS`；从旧名版本升级时沿用注册表中的旧目录，例如 `...\\Interview Assistant`）。
 2. [ ] 启动旧版本，修改一个快捷键或其他设置。
-3. [ ] 记录 Electron `userData` 目录及其关键文件（例如 `%APPDATA%\\Interview Assistant\\shortcuts.json`）。
+3. [ ] 记录 Electron `userData` 目录及其关键文件（例如 `%APPDATA%\\interview-assistant-desktop\\shortcuts.json`）。
 4. [ ] 退出旧版本，运行新版本 EXE；也可执行与更新器一致的静默命令：
    ```powershell
-   & '.\\Interview.Assistant.Setup.X.Y.Z.exe' /S --updated --force-run
+   & '.\\Peanuts.DS.Setup.X.Y.Z.exe' /S --updated --force-run
    ```
 5. [ ] 确认没有出现第二个并存安装目录，原安装位置中的应用文件已变为新版本。
 6. [ ] 启动新版本，在应用中确认版本号为 `X.Y.Z`。
@@ -63,11 +63,11 @@
 2. [ ] 确认缓存目录布局（`baseCachePath` = `%LOCALAPPDATA%`，子目录名 = `updaterCacheDirName`，本应用为 `interview-assistant-desktop-updater`）：
    - 根目录 `%LOCALAPPDATA%\interview-assistant-desktop-updater\installer.exe`：由 NSIS 安装成功时复制（缓存根，不是 `pending`）；
    - 根目录 `current.blockmap`：只有在客户端用 SDK 完成过一次下载后才会出现（完成后由 `pending` 复制上来），从旧版客户端升级到 R1 时可能不存在；
-   - `pending\Interview.Assistant.Setup.X.Y.Z.exe`、`pending\update-info.json`、`pending\current.blockmap`：SDK 下载暂存区。
+   - `pending\Peanuts.DS.Setup.X.Y.Z.exe`、`pending\update-info.json`、`pending\current.blockmap`：SDK 下载暂存区。
 3. [ ] **R1 → R2**：记录下载进度总量。差分只会复用根目录 `installer.exe` 作为旧基线；旧 blockmap 优先读根目录 `current.blockmap`，缺失时改从发布端下载 `R1.exe.blockmap`。服务端支持 Range 且基线匹配时应走差分（进度总量明显小于 R2 安装包体积）；只记录实测值，不预设节省比例。
 4. [ ] 确认基线复用：下载完成后不要立刻清理根目录 `installer.exe`；若基线被删、`current.blockmap` 损坏或旧 blockmap 404，升级应自动退回可信全量下载并成功。
 5. [ ] 故意把 `current.blockmap` 改坏后再次升级：应退回全量下载，最终 EXE 的 sha512 与 `latest.yml` 一致，安装仍成功。
-6. [ ] 下载完成后、点安装前，用编辑器破坏 SDK 暂存区里的安装包（`pending\Interview.Assistant.Setup.X.Y.Z.exe`）一个字节：点击安装应被拒绝并要求重新下载，安装器绝不能被启动。
+6. [ ] 下载完成后、点安装前，用编辑器破坏 SDK 暂存区里的安装包（`pending\Peanuts.DS.Setup.X.Y.Z.exe`）一个字节：点击安装应被拒绝并要求重新下载，安装器绝不能被启动。
 7. [ ] 发布一个更高的新版本后，在下载中途点击“检查更新”：该请求会等当前下载结束后才执行（下载期间不并发检查）。等本次下载完成、排队检查返回后，旧包不得再显示为可安装，按钮应回到“点击下载更新”，安装按钮文案为“安装已下载的 vX”且 X 与当前显示的新版本一致。
 8. [ ] 每次升级后确认五个 SQLite 库、`config.json`、`shortcuts.json`、内置 Whisper 模型均保留；未启用任何自动安装（关闭应用不应触发安装）。
 

@@ -404,7 +404,7 @@ def main():
         return
 
     print("=" * 50)
-    print("  面试学习助手")
+    print("  Peanuts DS")
     print("=" * 50)
     print()
 
