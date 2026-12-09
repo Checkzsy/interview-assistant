@@ -18,7 +18,7 @@ test('desktop package defines a safe electron-builder layout', () => {
   assert.ok(build.files.includes('icon.png'), 'window/taskbar icon must ship inside the app')
   assert.ok(build.files.includes('tray-icon.png'), 'tray icon must ship inside the app')
   assert.deepStrictEqual(build.directories, { output: 'dist' })
-  for (const file of ['main.js', 'preload.js', 'runtimePaths.js', 'updater-notify.js', 'update-transport.js', 'update-cleanup.js', 'overlayInput.js', 'shortcutRegistry.js', 'bootstrap.js', 'singleInstance.js', 'log-redact.js', 'fatal-log.js', 'backend-lifecycle.js']) {
+  for (const file of ['main.js', 'preload.js', 'runtimePaths.js', 'updater-notify.js', 'update-transport.js', 'update-cleanup.js', 'overlayInput.js', 'shortcutRegistry.js', 'bootstrap.js', 'singleInstance.js', 'log-redact.js', 'fatal-log.js', 'backend-lifecycle.js', 'lan-access.js']) {
     assert.ok(build.files.includes(file), `${file} must ship inside the app`)
   }
   for (const testOnly of ['update-fixtures.js', 'release-artifacts.js', 'release-artifacts.test.js', 'verify-packaged-app.js', 'verify-packaged-app.test.js', 'update-transport.test.js']) {

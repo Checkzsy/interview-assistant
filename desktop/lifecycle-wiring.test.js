@@ -40,15 +40,17 @@ test('all occupied candidate ports fails startup instead of guessing a free port
   const portIndex = body.indexOf('PORT = await resolveServerPort(');
   const nullCheck = body.indexOf('PORT === null');
   const startIndex = body.indexOf('startPythonBackend()');
+  const lanPrefIndex = body.indexOf('lanAccessEnabled = loadLanAccessEnabled(');
 
   assert.ok(portIndex !== -1, '启动路径必须解析端口');
   assert.ok(nullCheck !== -1 && nullCheck > portIndex, '端口解析后必须显式处理 null');
   assert.ok(startIndex > nullCheck, 'null 端口不得继续启动后端');
+  assert.ok(lanPrefIndex !== -1 && lanPrefIndex < portIndex, '局域网开关必须在端口探测前读取');
   assert.match(body.slice(nullCheck, startIndex), /failStartup|return;/, 'null 端口应走失败退出');
   assert.match(
     body,
-    /probeHost: RUNTIME_PATHS\.isPackaged \? '0\.0\.0\.0' : '127\.0\.0\.1'/,
-    '端口探测必须与后端实际监听地址一致（打包版 0.0.0.0）',
+    /probeHost: RUNTIME_PATHS\.isPackaged && lanAccessEnabled \? '0\.0\.0\.0' : '127\.0\.0\.1'/,
+    '端口探测必须与后端实际监听地址一致（局域网模式 0.0.0.0，仅本机 127.0.0.1）',
   );
 });
 
@@ -134,4 +136,38 @@ test('clipboard watch starts only through the explicit IPC toggle and posts to t
     /mainWindow\.webContents\.send\('clipboard:text', payload\)/,
     '剪切板文本只能投递给主窗口渲染进程',
   );
+});
+
+test('set-lan-access preserves in-memory state and reports saved=false when persistence fails', () => {
+  const vm = require('node:vm');
+  const getHandlerLine = MAIN_SOURCE.match(/ipcMain\.handle\('get-lan-access'[^\n]+/);
+  assert.ok(getHandlerLine, '必须注册 get-lan-access 处理器');
+  const setHandlerBody = extractBracedBody(MAIN_SOURCE, "ipcMain.handle('set-lan-access'");
+
+  let saveResult = false;
+  const handlers = new Map();
+  const context = vm.createContext({
+    lanAccessEnabled: true,
+    app: { getPath: () => '/fake/userData' },
+    saveLanAccessEnabled: () => saveResult,
+    ipcMain: {
+      handle(channel, fn) {
+        handlers.set(channel, fn);
+      },
+    },
+  });
+  vm.runInContext(
+    `${getHandlerLine[0]}\nipcMain.handle('set-lan-access', (_event, enabled) => ${setHandlerBody});`,
+    context,
+  );
+
+  const failed = handlers.get('set-lan-access')(null, false);
+  // vm 上下文创建的对象原型与当前 realm 不同，deepStrictEqual 会因此报错，这里按字段比较。
+  assert.strictEqual(JSON.stringify(failed), JSON.stringify({ enabled: true, restartRequired: false, saved: false }));
+  assert.strictEqual(JSON.stringify(handlers.get('get-lan-access')()), JSON.stringify({ enabled: true }));
+
+  saveResult = true;
+  const succeeded = handlers.get('set-lan-access')(null, false);
+  assert.strictEqual(JSON.stringify(succeeded), JSON.stringify({ enabled: false, restartRequired: true, saved: true }));
+  assert.strictEqual(JSON.stringify(handlers.get('get-lan-access')()), JSON.stringify({ enabled: false }));
 });

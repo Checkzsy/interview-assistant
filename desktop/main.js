@@ -66,6 +66,7 @@ const {
   saveTrayIconMode,
   createTrayIconImage,
 } = require('./tray-icon');
+const { loadLanAccessEnabled, saveLanAccessEnabled } = require('./lan-access');
 const { buildBackendEnvironment, resolveRuntimePaths, resolveServerPort } = require('./runtimePaths');
 const { createBackendLifecycle } = require('./backend-lifecycle');
 const { bootstrapGate, setRevealTarget } = require('./singleInstance');
@@ -116,6 +117,7 @@ let overlayWindow = null;
 let tray = null;
 // 托管后端生命线：唯一有效的 child 引用、就绪标记、退出收敛都在这个控制器里。
 const backend = createBackendLifecycle();
+let lanAccessEnabled = true;
 let isQuitting = false;
 let shortcuts = {};
 let _overlayDragging = false;
@@ -573,7 +575,7 @@ function startPythonBackend() {
       ...process.env,
       PORT: String(PORT),
       IA_BACKEND_LAUNCH_ID: launchId,
-    }),
+    }, { lanAccessEnabled }),
   }));
   backend.attach(child, { launchId });
 
@@ -730,7 +732,9 @@ function createOverlayWindow() {
     show: false,
     autoHideMenuBar: true,
     roundedCorners: true,
-    title: `${APP_DISPLAY_NAME} Overlay`,
+    // 标题栏对悬浮窗不可见，但窗口枚举（EnumWindows / GetWindowText）读得到：
+    // 留空，不要写产品名。页面 <title> 的覆盖由下方 page-title-updated 阻断。
+    title: '',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -738,6 +742,11 @@ function createOverlayWindow() {
       backgroundThrottling: false,
     },
   });
+
+  // 悬浮窗加载的是 frontend/index.html（?overlay=1），页面 <title> 会经
+  // page-title-updated 把窗口标题改回产品名 —— Electron 默认行为。必须在 loadURL
+  // 之前阻断，否则 title: '' 只在首帧生效，枚举时仍是产品名。
+  overlayWindow.on('page-title-updated', (event) => event.preventDefault());
 
   // Content protection 必须尽早调用 —— 等到 ready-to-show 时,
   // 窗口可能已经被 window server 登记过一次, 导致 NSWindowSharingNone 漏掉初始帧
@@ -1370,6 +1379,18 @@ ipcMain.handle('set-clipboard-watch', (_event, enabled) => {
   return { enabled: watcher.isEnabled() };
 });
 
+ipcMain.handle('get-lan-access', () => ({ enabled: lanAccessEnabled }));
+
+ipcMain.handle('set-lan-access', (_event, enabled) => {
+  const next = Boolean(enabled);
+  const saved = saveLanAccessEnabled(app.getPath('userData'), next);
+  if (!saved) {
+    return { enabled: lanAccessEnabled, restartRequired: false, saved: false };
+  }
+  lanAccessEnabled = next;
+  return { enabled: lanAccessEnabled, restartRequired: true, saved: true };
+});
+
 // ── 更新模块（新增，旁路）───────────────────────────────────────
 // 检查 GitHub Releases → 提示 → 下载 → 静默安装。纯增量，不影响启动/悬浮窗等原有逻辑。
 const UPDATER_UPDATE_URL = 'https://api.github.com/repos/Checkzsy/interview-assistant/releases/latest';
@@ -1671,10 +1692,12 @@ app.whenReady().then(async () => {
     /* 个别平台/版本可能不支持 */
   }
   createAppMenu();
+  // 先读局域网开关，端口探测要按实际监听地址进行。
+  lanAccessEnabled = loadLanAccessEnabled(app.getPath('userData'));
   // 解析可用端口后再启动后端，避免撞上被保留/占用的端口导致后端起不来。
   PORT = await resolveServerPort(18080, {
     envPort: process.env.PORT,
-    probeHost: RUNTIME_PATHS.isPackaged ? '0.0.0.0' : '127.0.0.1',
+    probeHost: RUNTIME_PATHS.isPackaged && lanAccessEnabled ? '0.0.0.0' : '127.0.0.1',
   });
   if (PORT === null) {
     // 所有候选端口都被占用：不返回假空闲端口，也不去动占用者，直接安全退出。

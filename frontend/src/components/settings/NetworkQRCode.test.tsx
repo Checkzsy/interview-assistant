@@ -34,6 +34,7 @@ describe('NetworkQRCode', () => {
 
   afterEach(() => {
     vi.unstubAllGlobals()
+    delete window.electronAPI
   })
 
   it('renders the LAN URL and QR image after network info loads', async () => {
@@ -84,5 +85,112 @@ describe('NetworkQRCode', () => {
 
     expect(json).not.toHaveBeenCalled()
     expect(QRCode.toDataURL).not.toHaveBeenCalled()
+  })
+
+  it('hides the QR and network request when desktop LAN access is disabled', async () => {
+    vi.stubGlobal('electronAPI', {
+      getLanAccess: vi.fn().mockResolvedValue({ enabled: false }),
+      setLanAccess: vi.fn(),
+    })
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+
+    render(<NetworkQRCode />)
+
+    expect(await screen.findByText('手机访问已关闭，开启并重启应用后可用手机扫码')).toBeInTheDocument()
+    expect(fetchMock).not.toHaveBeenCalled()
+    expect(QRCode.toDataURL).not.toHaveBeenCalled()
+    expect(screen.queryByRole('img', { name: 'QR Code' })).not.toBeInTheDocument()
+  })
+
+  it('enables LAN access from the switch and shows the restart hint', async () => {
+    const setLanAccess = vi.fn().mockResolvedValue({ enabled: true, restartRequired: true })
+    vi.stubGlobal('electronAPI', {
+      getLanAccess: vi.fn().mockResolvedValue({ enabled: false }),
+      setLanAccess,
+    })
+    const json = vi.fn().mockResolvedValue({ url: 'http://192.168.1.9:8000' })
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ json }))
+
+    render(<NetworkQRCode />)
+
+    const toggle = await screen.findByRole('switch', { name: '手机访问' })
+    expect(toggle).toHaveAttribute('aria-checked', 'false')
+    fireEvent.click(toggle)
+
+    await waitFor(() => {
+      expect(setLanAccess).toHaveBeenCalledWith(true)
+    })
+    expect(await screen.findByText('重启应用后生效')).toBeInTheDocument()
+  })
+
+  it('does not render the LAN switch in browser mode', async () => {
+    const json = vi.fn().mockResolvedValue({ url: 'http://192.168.1.9:8000' })
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ json }))
+
+    render(<NetworkQRCode />)
+
+    expect(await screen.findByText('http://192.168.1.9:8000')).toBeInTheDocument()
+    expect(screen.queryByRole('switch', { name: '手机访问' })).not.toBeInTheDocument()
+  })
+
+  it('disables LAN access from the switch and hides the QR', async () => {
+    const setLanAccess = vi.fn().mockResolvedValue({ enabled: false, restartRequired: true })
+    vi.stubGlobal('electronAPI', {
+      getLanAccess: vi.fn().mockResolvedValue({ enabled: true }),
+      setLanAccess,
+    })
+    const json = vi.fn().mockResolvedValue({ url: 'http://192.168.1.9:8000' })
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ json }))
+
+    render(<NetworkQRCode />)
+
+    const toggle = await screen.findByRole('switch', { name: '手机访问' })
+    expect(toggle).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(toggle)
+
+    await waitFor(() => {
+      expect(setLanAccess).toHaveBeenCalledWith(false)
+    })
+    expect(await screen.findByText('重启应用后关闭手机访问，重启前仍可扫码')).toBeInTheDocument()
+    expect(screen.queryByRole('img', { name: 'QR Code' })).not.toBeInTheDocument()
+    expect(screen.getByText('重启应用后生效')).toBeInTheDocument()
+  })
+
+  it('keeps LAN access enabled when reading the preference fails', async () => {
+    vi.stubGlobal('electronAPI', {
+      getLanAccess: vi.fn().mockRejectedValue(new Error('ipc unavailable')),
+      setLanAccess: vi.fn(),
+    })
+    const json = vi.fn().mockResolvedValue({ url: 'http://192.168.1.9:8000' })
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ json }))
+
+    render(<NetworkQRCode />)
+
+    expect(await screen.findByText('http://192.168.1.9:8000')).toBeInTheDocument()
+    expect(screen.getByRole('switch', { name: '手机访问' })).toHaveAttribute('aria-checked', 'true')
+  })
+
+  it('keeps current state and shows an error when saving LAN preference fails', async () => {
+    const setLanAccess = vi.fn().mockResolvedValue({ enabled: true, restartRequired: false, saved: false })
+    vi.stubGlobal('electronAPI', {
+      getLanAccess: vi.fn().mockResolvedValue({ enabled: true }),
+      setLanAccess,
+    })
+    const json = vi.fn().mockResolvedValue({ url: 'http://192.168.1.9:8000' })
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ json }))
+
+    render(<NetworkQRCode />)
+
+    const toggle = await screen.findByRole('switch', { name: '手机访问' })
+    fireEvent.click(toggle)
+
+    await waitFor(() => {
+      expect(setLanAccess).toHaveBeenCalledWith(false)
+    })
+    expect(toggle).toHaveAttribute('aria-checked', 'true')
+    expect(await screen.findByText('保存失败，请检查权限后重试')).toBeInTheDocument()
+    expect(screen.queryByText('重启应用后生效')).not.toBeInTheDocument()
+    expect(screen.getByRole('img', { name: 'QR Code' })).toBeInTheDocument()
   })
 })

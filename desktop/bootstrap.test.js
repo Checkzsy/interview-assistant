@@ -2,6 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
+const path = require('node:path');
 
 const {
   installBootstrap,
@@ -172,6 +173,100 @@ test('bootstrap freezes the userData path before the name could change', () => {
   assert.equal(calls.lock, 1);
 });
 
+test('installCompileCache runs once with frozen userData path after setPath and before fatal and main', () => {
+  const { app } = fakeApp({ hasLock: true });
+  const order = [];
+  const cacheArgs = [];
+  const frozen = 'C:\\fake\\AppData\\Roaming\\interview-assistant-desktop';
+
+  const run = () =>
+    installBootstrap({
+      app,
+      userDataPath: () => {
+        order.push('getPath');
+        return frozen;
+      },
+      setPath: (name, value) => order.push(`setPath:${name}:${value}`),
+      installCompileCache: (dir) => {
+        order.push('cache');
+        cacheArgs.push(dir);
+      },
+      installFatal: () => order.push('fatal'),
+      loadMain: () => order.push('main'),
+    });
+
+  run();
+  // Second invocation on winner is a no-op; cache must still have run once.
+  run();
+
+  assert.deepEqual(order, [
+    'getPath',
+    `setPath:userData:${frozen}`,
+    'cache',
+    'fatal',
+    'main',
+  ]);
+  assert.deepEqual(cacheArgs, [frozen]);
+});
+
+test('lock failure never invokes installCompileCache', () => {
+  const { app, calls } = fakeApp({ hasLock: false });
+  let cacheCalls = 0;
+
+  const result = installBootstrap({
+    app,
+    userDataPath: () => 'C:\\fake\\user-data',
+    setPath: () => {},
+    installCompileCache: () => {
+      cacheCalls += 1;
+    },
+    installFatal: () => {},
+    loadMain: () => {},
+  });
+
+  assert.equal(result.primary, false);
+  assert.equal(calls.quit, 1);
+  assert.equal(cacheCalls, 0);
+});
+
+test('installCompileCache throwing does not block installFatal or loadMain', () => {
+  const { app } = fakeApp({ hasLock: true });
+  const order = [];
+
+  assert.doesNotThrow(() => {
+    installBootstrap({
+      app,
+      userDataPath: 'C:\\fake\\user-data',
+      setPath: () => order.push('setPath'),
+      installCompileCache: () => {
+        order.push('cache');
+        throw new Error('disk read-only');
+      },
+      installFatal: () => order.push('fatal'),
+      loadMain: () => order.push('main'),
+    });
+  });
+
+  assert.deepEqual(order, ['setPath', 'cache', 'fatal', 'main']);
+});
+
+test('non-function installCompileCache is safely ignored', () => {
+  const { app } = fakeApp({ hasLock: true });
+  const order = [];
+
+  assert.doesNotThrow(() => {
+    installBootstrap({
+      app,
+      userDataPath: 'C:\\fake\\user-data',
+      installCompileCache: 'not-a-function',
+      installFatal: () => order.push('fatal'),
+      loadMain: () => order.push('main'),
+    });
+  });
+
+  assert.deepEqual(order, ['fatal', 'main']);
+});
+
 const Module = require('node:module');
 const BOOTSTRAP_PATH = require.resolve('./bootstrap');
 
@@ -182,11 +277,13 @@ function loadRealBootstrap({
   loadMain = () => {},
   createConsoleRedactor = () => ({ uninstall() {} }),
   installFatalHandlers = () => {},
+  enableCompileCache = () => {},
 }) {
   const originalLoad = Module._load;
   Module._load = function (request, parent, isMain) {
     if (request === 'electron') return { app };
     if (parent && parent.filename === BOOTSTRAP_PATH) {
+      if (request === 'node:module') return { enableCompileCache };
       if (request === './main') return loadMain();
       if (request === './log-redact') return { createConsoleRedactor };
       if (request === './fatal-log') return { installFatalHandlers };
@@ -278,4 +375,53 @@ test('real bootstrap.js freezes userData then installs fatal logging before main
   assert.deepEqual(order, ['lock', 'getPath', 'setPath', 'on', 'redact', 'fatal', 'main']);
   assert.deepEqual(setPathCalls, [['userData', 'C:\\fake\\user-data']]);
   assert.deepEqual(fatalPaths, ['C:\\fake\\user-data']);
+});
+
+test('real bootstrap.js enables V8 compile cache under userData/compile-cache and tolerates failure', () => {
+  const order = [];
+  const cacheDirs = [];
+  const makeApp = () => ({
+    requestSingleInstanceLock: () => true,
+    getPath: () => 'C:\\fake\\user-data',
+    setPath: () => order.push('setPath'),
+    on: () => {},
+    quit: () => {},
+  });
+
+  loadRealBootstrap({
+    app: makeApp(),
+    enableCompileCache: (dir) => {
+      order.push('cache');
+      cacheDirs.push(dir);
+    },
+    createConsoleRedactor: () => {
+      order.push('redact');
+      return { uninstall() {} };
+    },
+    installFatalHandlers: () => order.push('fatal'),
+    loadMain: () => order.push('main'),
+  });
+
+  assert.deepEqual(order, ['setPath', 'cache', 'redact', 'fatal', 'main']);
+  assert.deepEqual(cacheDirs, [path.join('C:\\fake\\user-data', 'compile-cache')]);
+
+  const fallbackOrder = [];
+  assert.doesNotThrow(() => {
+    loadRealBootstrap({
+      app: {
+        requestSingleInstanceLock: () => true,
+        getPath: () => 'C:\\fake\\user-data',
+        setPath: () => fallbackOrder.push('setPath'),
+        on: () => {},
+        quit: () => {},
+      },
+      enableCompileCache: () => {
+        fallbackOrder.push('cache');
+        throw new Error('EACCES');
+      },
+      installFatalHandlers: () => fallbackOrder.push('fatal'),
+      loadMain: () => fallbackOrder.push('main'),
+    });
+  });
+  assert.deepEqual(fallbackOrder, ['setPath', 'cache', 'fatal', 'main']);
 });
