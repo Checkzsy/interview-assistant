@@ -730,7 +730,9 @@ function createOverlayWindow() {
     show: false,
     autoHideMenuBar: true,
     roundedCorners: true,
-    title: `${APP_DISPLAY_NAME} Overlay`,
+    // 标题栏对悬浮窗不可见，但窗口枚举（EnumWindows / GetWindowText）读得到：
+    // 留空，不要写产品名。页面 <title> 的覆盖由下方 page-title-updated 阻断。
+    title: '',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -738,6 +740,11 @@ function createOverlayWindow() {
       backgroundThrottling: false,
     },
   });
+
+  // 悬浮窗加载的是 frontend/index.html（?overlay=1），页面 <title> 会经
+  // page-title-updated 把窗口标题改回产品名 —— Electron 默认行为。必须在 loadURL
+  // 之前阻断，否则 title: '' 只在首帧生效，枚举时仍是产品名。
+  overlayWindow.on('page-title-updated', (event) => event.preventDefault());
 
   // Content protection 必须尽早调用 —— 等到 ready-to-show 时,
   // 窗口可能已经被 window server 登记过一次, 导致 NSWindowSharingNone 漏掉初始帧
