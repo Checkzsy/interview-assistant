@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import App from './App'
 import { useInterviewStore } from '@/stores/configStore'
@@ -289,37 +289,6 @@ describe('App bootstrap', () => {
     expect(trigger).toHaveAttribute('title', expect.stringContaining('401 unauthorized'))
   })
 
-  it('prevents duplicate mobile server screen asks while one is in flight', async () => {
-    let resolveAsk: ((value: unknown) => void) | null = null
-    const pendingAsk = new Promise((resolve) => {
-      resolveAsk = resolve
-    })
-    apiMock.askFromServerScreen.mockReturnValueOnce(pendingAsk)
-
-    render(<App />)
-
-    fireEvent.click(await screen.findByRole('button', { name: 'AI 答案' }))
-    const screenAsk = screen.getByRole('button', { name: '服务端截图审题' })
-
-    act(() => {
-      screenAsk.click()
-      screenAsk.click()
-    })
-
-    expect(apiMock.askFromServerScreen).toHaveBeenCalledTimes(1)
-    expect(screen.getByRole('button', { name: '截图审题提交中…' })).toBeDisabled()
-
-    await act(async () => {
-      if (!resolveAsk) throw new Error('server screen ask resolver was not captured')
-      resolveAsk({ ok: true })
-      await pendingAsk
-    })
-
-    await waitFor(() => {
-      expect(screen.getByRole('button', { name: '服务端截图审题' })).not.toBeDisabled()
-    })
-  })
-
   it('switches mobile written-exam view to the answer tab when a question starts', async () => {
     const originalInnerWidth = window.innerWidth
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 })
@@ -538,5 +507,47 @@ describe('App mock interview navigation', () => {
       expect(screen.getByText('mock interview')).toBeInTheDocument()
     })
     expect(screen.getByRole('tab', { name: '模拟面试' })).toBeInTheDocument()
+  })
+})
+
+describe('App mobile viewport shell', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    useUiPrefsStore.setState({ appMode: 'assist' })
+    useInterviewStore.setState({
+      config: null,
+      devices: [],
+      options: null,
+      sttLoaded: false,
+      sttLoading: false,
+      sttActiveProvider: '',
+      sttFallbackLoaded: false,
+      modelHealth: {},
+      modelHealthDetail: {},
+      modelHealthLatency: {},
+      qaPairs: [],
+      wsConnected: false,
+    })
+    apiMock.getConfig.mockResolvedValue(null)
+    apiMock.getDevices.mockResolvedValue({ devices: [], platform: null })
+    apiMock.getOptions.mockResolvedValue(null)
+    apiMock.checkModelsHealth.mockResolvedValue({})
+    apiMock.kbStatus.mockResolvedValue(null)
+  })
+
+  it('sizes the app with dynamic viewport height instead of h-screen', () => {
+    const { container } = render(<App />)
+    const root = container.firstElementChild as HTMLElement
+    expect(root.className).toContain('h-dvh')
+    expect(root.className).not.toContain('h-screen')
+  })
+
+  it('keeps the mobile mode tabs on one line', () => {
+    render(<App />)
+    const tabs = within(screen.getByTestId('mobile-tab-switcher')).getAllByRole('button')
+    expect(tabs.length).toBeGreaterThanOrEqual(2)
+    for (const tab of tabs) {
+      expect(tab.className).toContain('whitespace-nowrap')
+    }
   })
 })

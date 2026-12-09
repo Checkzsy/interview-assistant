@@ -1,8 +1,11 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useInterviewStore } from '@/stores/configStore'
 import { useUiPrefsStore } from '@/stores/uiPrefsStore'
+import type { MobileAnswerFontSize } from '@/stores/uiPrefsStore'
 import { useInterviewWS } from '@/hooks/useInterviewWS'
 import AnswerMarkdownContent from './AnswerMarkdownContent'
+
+const FONT_SIZE_STEPS: MobileAnswerFontSize[] = [15, 16, 18]
 
 /**
  * 手机端答题专用视图（`?view=answer`）。
@@ -16,20 +19,28 @@ export default function MobileAnswerView() {
   const qaPairs = useInterviewStore((s) => s.qaPairs)
   const wsConnected = useInterviewStore((s) => s.wsConnected)
   const colorScheme = useUiPrefsStore((s) => s.colorScheme)
+  const fontSize = useUiPrefsStore((s) => s.mobileAnswerFontSize)
+  const setFontSize = useUiPrefsStore((s) => s.setMobileAnswerFontSize)
   const scrollRef = useRef<HTMLDivElement>(null)
   const followRef = useRef(true)
+  const [immersive, setImmersive] = useState(false)
+  const [showJumpToLatest, setShowJumpToLatest] = useState(false)
 
   const latest = qaPairs.length > 0 ? qaPairs[qaPairs.length - 1] : null
+  const history = qaPairs.slice(0, -1).slice(-5).reverse()
   const answer = latest?.answer ?? ''
   const streaming = latest?.status === 'streaming'
   const prevQuestionIdRef = useRef<string | undefined>(latest?.id)
+  const stepIndex = FONT_SIZE_STEPS.indexOf(fontSize)
 
   // #root 是 overflow:hidden，本视图自身必须作为滚动容器，否则内容不可滚动。
   useEffect(() => {
     const el = scrollRef.current
     if (!el) return
     const onScroll = () => {
-      followRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 80
+      const distance = el.scrollHeight - el.scrollTop - el.clientHeight
+      followRef.current = distance <= 80
+      setShowJumpToLatest(distance > 80)
     }
     el.addEventListener('scroll', onScroll, { passive: true })
     return () => el.removeEventListener('scroll', onScroll)
@@ -48,52 +59,144 @@ export default function MobileAnswerView() {
     return () => cancelAnimationFrame(frame)
   }, [latest?.id, answer])
 
+  const jumpToLatest = () => {
+    followRef.current = true
+    setShowJumpToLatest(false)
+    const el = scrollRef.current
+    if (!el) return
+    requestAnimationFrame(() => {
+      el.scrollTop = el.scrollHeight
+    })
+  }
+
   return (
     <div
       ref={scrollRef}
       data-testid="mobile-answer-view"
       className="h-dvh overflow-y-auto overscroll-contain bg-bg-primary text-text-primary"
     >
-      <header className="sticky top-0 z-10 flex items-center justify-between border-b border-border-subtle bg-bg-primary/95 px-4 py-3 backdrop-blur">
-        <span className="text-sm font-semibold">答题视图</span>
-        <span className="flex items-center gap-3 text-xs text-text-muted">
-          <span data-testid="mobile-answer-connection" className="flex items-center gap-1.5">
-            <span
-              className={`h-2 w-2 rounded-full ${wsConnected ? 'bg-emerald-500' : 'bg-amber-500'}`}
-            />
-            {wsConnected ? '已连接' : '未连接'}
+      {!immersive && (
+        <header
+          data-testid="mobile-answer-header"
+          className="sticky top-0 z-10 flex items-center justify-between border-b border-bg-tertiary bg-bg-primary/95 px-4 py-3 backdrop-blur"
+        >
+          <span className="text-sm font-semibold">答题视图</span>
+          <span className="flex items-center gap-3 text-xs text-text-muted">
+            <span data-testid="mobile-answer-connection" className="flex items-center gap-1.5">
+              <span
+                className={`h-2 w-2 rounded-full ${wsConnected ? 'bg-emerald-500' : 'bg-amber-500'}`}
+              />
+              {wsConnected ? '已连接' : '未连接'}
+            </span>
+            <a className="text-accent-blue" href="/">
+              完整界面
+            </a>
           </span>
-          <a className="text-accent-blue" href="/">
-            完整界面
-          </a>
-        </span>
-      </header>
+        </header>
+      )}
 
-      <main className="space-y-4 px-4 py-5">
-        {!latest && (
-          <p data-testid="mobile-answer-empty" className="py-16 text-center text-sm text-text-muted">
-            等待面试官提问…
-          </p>
-        )}
+      <main className="space-y-4 px-4 py-5 md:grid md:grid-cols-2 md:items-start md:gap-6 md:space-y-0">
+        <div data-testid="mobile-answer-question-column" className="space-y-4">
+          {latest && (
+            <>
+              {history.length > 0 && (
+                <section data-testid="mobile-answer-history" className="hidden space-y-1.5 md:block">
+                  <h2 className="text-[11px] font-semibold uppercase tracking-wider text-text-muted">
+                    历史问题
+                  </h2>
+                  <ul className="space-y-1.5">
+                    {history.map((item) => (
+                      <li key={item.id} className="truncate text-xs text-text-muted">
+                        {item.question}
+                      </li>
+                    ))}
+                  </ul>
+                </section>
+              )}
 
-        {latest && (
-          <>
-            <section className="space-y-1.5">
-              <h2 className="text-[11px] font-semibold uppercase tracking-wider text-text-muted">
-                问题
-              </h2>
-              <p data-testid="mobile-answer-question" className="text-base font-medium leading-relaxed">
-                {latest.question || '（正在识别问题…）'}
-              </p>
-            </section>
+              <section className="space-y-1.5">
+                <h2 className="text-[11px] font-semibold uppercase tracking-wider text-text-muted">
+                  问题
+                </h2>
+                <p
+                  data-testid="mobile-answer-question"
+                  className="font-medium"
+                  style={{ fontSize: `${fontSize + 1}px`, lineHeight: 1.7 }}
+                >
+                  {latest.question || '（正在识别问题…）'}
+                </p>
+              </section>
+            </>
+          )}
+        </div>
 
+        <div data-testid="mobile-answer-answer-column" className="space-y-4">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1" role="group" aria-label="答题字号">
+              <button
+                type="button"
+                aria-label="缩小字号"
+                disabled={stepIndex <= 0}
+                onClick={() => setFontSize(FONT_SIZE_STEPS[stepIndex - 1])}
+                className="min-h-[32px] min-w-[32px] rounded-md border border-bg-tertiary bg-bg-secondary px-2 text-xs font-semibold text-text-secondary disabled:opacity-40"
+              >
+                A-
+              </button>
+              <span className="w-10 text-center text-[11px] tabular-nums text-text-muted">{fontSize}px</span>
+              <button
+                type="button"
+                aria-label="放大字号"
+                disabled={stepIndex >= FONT_SIZE_STEPS.length - 1}
+                onClick={() => setFontSize(FONT_SIZE_STEPS[stepIndex + 1])}
+                className="min-h-[32px] min-w-[32px] rounded-md border border-bg-tertiary bg-bg-secondary px-2 text-xs font-semibold text-text-secondary disabled:opacity-40"
+              >
+                A+
+              </button>
+            </div>
+            {immersive ? (
+              <button
+                type="button"
+                aria-label="退出沉浸模式"
+                onClick={() => setImmersive(false)}
+                className="min-h-[32px] rounded-md border border-bg-tertiary bg-bg-secondary px-3 text-xs font-medium text-accent-blue"
+              >
+                退出全屏
+              </button>
+            ) : (
+              <button
+                type="button"
+                aria-label="进入沉浸模式"
+                aria-pressed={false}
+                onClick={() => setImmersive(true)}
+                className="min-h-[32px] rounded-md border border-bg-tertiary bg-bg-secondary px-3 text-xs font-medium text-text-secondary"
+              >
+                沉浸阅读
+              </button>
+            )}
+          </div>
+
+          {!latest && (
+            <p data-testid="mobile-answer-empty" className="py-16 text-center text-sm text-text-muted">
+              等待面试官提问…
+            </p>
+          )}
+
+          {latest && (
             <section className="space-y-1.5">
               <h2 className="text-[11px] font-semibold uppercase tracking-wider text-text-muted">
                 回答
               </h2>
               {answer ? (
-                <div data-testid="mobile-answer-body">
-                  <AnswerMarkdownContent answer={answer} colorScheme={colorScheme} stream={streaming} />
+                <div
+                  data-testid="mobile-answer-body"
+                  style={{ fontSize: `${fontSize}px`, lineHeight: 1.7 }}
+                >
+                  <AnswerMarkdownContent
+                    answer={answer}
+                    colorScheme={colorScheme}
+                    stream={streaming}
+                    fontSizePx={fontSize}
+                  />
                 </div>
               ) : latest.status === 'error' ? (
                 <p className="text-sm text-red-400">{latest.errorMessage || '回答生成失败'}</p>
@@ -103,9 +206,20 @@ export default function MobileAnswerView() {
                 </p>
               )}
             </section>
-          </>
-        )}
+          )}
+        </div>
       </main>
+
+      {showJumpToLatest && (
+        <button
+          type="button"
+          aria-label="回到最新"
+          onClick={jumpToLatest}
+          className="fixed bottom-6 right-4 z-20 rounded-full border border-bg-tertiary bg-bg-secondary/95 px-4 py-2 text-xs font-medium text-accent-blue shadow-lg backdrop-blur"
+        >
+          回到最新
+        </button>
+      )}
     </div>
   )
 }

@@ -86,10 +86,8 @@ export default function App() {
     }
   }, [gestureRectEnabled, setGestureRectEnabled])
 
-  const [serverScreenLoading, setServerScreenLoading] = useState(false)
   const [sessionPopoverOpen, setSessionPopoverOpen] = useState(false)
   const [moduleMenuOpen, setModuleMenuOpen] = useState(false)
-  const serverScreenAskRef = useRef(false)
   const modelChangeSavingRef = useRef(false)
   const pendingModelChangeRef = useRef<number | null>(null)
   const sessionAnchorRef = useRef<HTMLButtonElement | null>(null)
@@ -233,21 +231,6 @@ export default function App() {
     }
   }, [])
 
-  const handleServerScreenAsk = useCallback(async () => {
-    if (serverScreenAskRef.current) return
-    serverScreenAskRef.current = true
-    setServerScreenLoading(true)
-    try {
-      await api.askFromServerScreen()
-      useInterviewStore.getState().setToastMessage('已按当前截图区域配置提交服务端截图审题，请在答案区查看')
-    } catch (e: unknown) {
-      useInterviewStore.getState().setToastMessage(e instanceof Error ? e.message : '提交失败')
-    } finally {
-      serverScreenAskRef.current = false
-      setServerScreenLoading(false)
-    }
-  }, [])
-
   const modelHealth = useInterviewStore((s) => s.modelHealth)
   const modelHealthDetail = useInterviewStore((s) => s.modelHealthDetail)
   const modelHealthLatency = useInterviewStore((s) => s.modelHealthLatency)
@@ -296,7 +279,7 @@ export default function App() {
   }
 
   return (
-    <div className="h-screen flex flex-col bg-bg-primary overflow-hidden noise-bg">
+    <div className="h-dvh flex flex-col bg-bg-primary overflow-hidden noise-bg">
       {/* Header — 强制单行不换行, 各按钮文字按宽度阶梯隐藏, 实在不够再让左区横向滚动 */}
       <header className="app-drag-region header-gradient flex flex-row items-center justify-between gap-2 px-3 md:px-5 py-2.5 flex-shrink-0 min-w-0">
         <div className="flex items-center gap-2 md:gap-2.5 flex-shrink min-w-0 overflow-hidden">
@@ -519,13 +502,13 @@ export default function App() {
       {appMode === 'assist' && (
         <>
           {/* Mobile tab switcher */}
-          <div className="flex md:hidden border-b border-bg-tertiary flex-shrink-0">
+          <div data-testid="mobile-tab-switcher" className="flex md:hidden border-b border-bg-tertiary flex-shrink-0">
             <button onClick={() => setMobileTab('transcript')}
-              className={`flex-1 py-2 text-xs font-medium text-center transition-colors ${mobileTab === 'transcript' ? 'text-accent-blue border-b-2 border-accent-blue' : 'text-text-muted'}`}>
+              className={`flex-1 whitespace-nowrap px-2 py-2 text-xs font-medium text-center transition-colors ${mobileTab === 'transcript' ? 'text-accent-blue border-b-2 border-accent-blue' : 'text-text-muted'}`}>
               {isExamMode ? '答题记录' : '实时转录'}
             </button>
             <button onClick={() => setMobileTab('answer')}
-              className={`flex-1 py-2 text-xs font-medium text-center transition-colors ${mobileTab === 'answer' ? 'text-accent-blue border-b-2 border-accent-blue' : 'text-text-muted'}`}>
+              className={`flex-1 whitespace-nowrap px-2 py-2 text-xs font-medium text-center transition-colors ${mobileTab === 'answer' ? 'text-accent-blue border-b-2 border-accent-blue' : 'text-text-muted'}`}>
               AI 答案
             </button>
           </div>
@@ -599,24 +582,6 @@ export default function App() {
           <div className="flex-1 flex md:hidden overflow-hidden min-h-0">
             {mobileTab === 'transcript' ? <TranscriptionPanel /> : <AnswerPanel />}
           </div>
-
-          {/* 仅手机端：由服务端截本机主屏左半幅送 VL，手机不调用系统截图 */}
-          {mobileTab === 'answer' && (
-            <div className="md:hidden flex-shrink-0 px-3 py-3 border-t border-bg-tertiary bg-bg-secondary/95 backdrop-blur-sm">
-              <button
-                type="button"
-                disabled={serverScreenLoading}
-                onClick={handleServerScreenAsk}
-                className="w-full flex items-center justify-center gap-3 min-h-[52px] py-3.5 rounded-xl bg-accent-blue text-white text-base font-semibold shadow-sm disabled:opacity-60 active:scale-[0.99] transition-transform"
-              >
-                <MonitorSmartphone className="w-5 h-5 flex-shrink-0" />
-                {serverScreenLoading ? '截图审题提交中…' : '服务端截图审题'}
-              </button>
-              <p className="text-[10px] text-text-muted text-center mt-1.5 leading-snug px-0.5">
-                在后台子进程截主屏左半幅，该请求不写访问日志以减少终端抢焦点。若仍被终端打断，可用 <code className="text-[9px] bg-bg-tertiary px-0.5 rounded">IA_ACCESS_LOG=0</code> 启动后端关闭全部 HTTP 访问日志。须配置识图模型与屏幕录制权限。
-              </p>
-            </div>
-          )}
 
           <ControlBar />
         </>

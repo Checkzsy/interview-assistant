@@ -212,3 +212,38 @@ describe('uiPrefsStore gesture rect preference', () => {
     expect(localStorage.getItem(__UI_PREFS_TEST_KEYS.gestureRectEnabled)).toBe('0')
   })
 })
+
+describe('uiPrefsStore mobile answer font size', () => {
+  beforeEach(() => {
+    localStorage.clear()
+  })
+
+  it('defaults to 16px', () => {
+    expect(useUiPrefsStore.getState().mobileAnswerFontSize).toBe(16)
+  })
+
+  it('persists the three allowed sizes and restores them', async () => {
+    useUiPrefsStore.getState().setMobileAnswerFontSize(18)
+    expect(useUiPrefsStore.getState().mobileAnswerFontSize).toBe(18)
+    expect(localStorage.getItem(__UI_PREFS_TEST_KEYS.mobileAnswerFontSize)).toBe('18')
+
+    vi.resetModules()
+    const { useUiPrefsStore: restored } = await import('./uiPrefsStore')
+    expect(restored.getState().mobileAnswerFontSize).toBe(18)
+
+    restored.getState().setMobileAnswerFontSize(15)
+    expect(localStorage.getItem(__UI_PREFS_TEST_KEYS.mobileAnswerFontSize)).toBe('15')
+  })
+
+  it('normalizes unsupported or corrupted stored values back to 16px', async () => {
+    localStorage.setItem(__UI_PREFS_TEST_KEYS.mobileAnswerFontSize, '99')
+    vi.resetModules()
+    const { useUiPrefsStore: corrupted } = await import('./uiPrefsStore')
+    expect(corrupted.getState().mobileAnswerFontSize).toBe(16)
+
+    localStorage.setItem(__UI_PREFS_TEST_KEYS.mobileAnswerFontSize, 'abc')
+    vi.resetModules()
+    const { useUiPrefsStore: garbage } = await import('./uiPrefsStore')
+    expect(garbage.getState().mobileAnswerFontSize).toBe(16)
+  })
+})

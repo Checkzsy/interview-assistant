@@ -41,7 +41,7 @@ export default function NetworkQRCode() {
   const lanSupported = Boolean(window.electronAPI?.getLanAccess && window.electronAPI?.setLanAccess)
   const [qrSrc, setQrSrc] = useState<string | null>(null)
   const [networkUrl, setNetworkUrl] = useState<string | null>(null)
-  const [mode, setMode] = useState<ViewMode>('full')
+  const [mode, setMode] = useState<ViewMode>('answer')
   const [lanEnabled, setLanEnabled] = useState(true)
   const [lanReady, setLanReady] = useState(() => !lanSupported)
   const [lanToggling, setLanToggling] = useState(false)

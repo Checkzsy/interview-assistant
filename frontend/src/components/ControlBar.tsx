@@ -14,6 +14,7 @@ import {
   BookOpen,
   Mic,
   Volume2,
+  MonitorSmartphone,
 } from 'lucide-react'
 import { useShallow } from 'zustand/react/shallow'
 import { useInterviewStore } from '@/stores/configStore'
@@ -119,6 +120,23 @@ export default function ControlBar() {
   const [inputMeterOpen, setInputMeterOpen] = useState(false)
   const [inputLevel, setInputLevel] = useState<{ level_pct: number; rms: number; peak: number; has_signal: boolean; error?: string | null } | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const [serverScreenLoading, setServerScreenLoading] = useState(false)
+  const serverScreenAskRef = useRef(false)
+
+  const handleServerScreenAsk = useCallback(async () => {
+    if (serverScreenAskRef.current) return
+    serverScreenAskRef.current = true
+    setServerScreenLoading(true)
+    try {
+      await api.askFromServerScreen()
+      useInterviewStore.getState().setToastMessage('已按当前截图区域配置提交服务端截图审题，请在答案区查看')
+    } catch (e: unknown) {
+      useInterviewStore.getState().setToastMessage(e instanceof Error ? e.message : '提交失败')
+    } finally {
+      serverScreenAskRef.current = false
+      setServerScreenLoading(false)
+    }
+  }, [])
 
   const enabledModelEntries = useMemo(
     () => (config?.models ?? []).map((model, index) => ({ model, index })).filter(({ model }) => model.enabled !== false),
@@ -158,6 +176,7 @@ export default function ControlBar() {
     [quickPrompts, quickPromptRecent],
   )
   const [quickPromptSessionUsed, setQuickPromptSessionUsed] = useState<Set<string>>(new Set())
+  const [mobileMoreOpen, setMobileMoreOpen] = useState(false)
   const recentSet = quickPromptSessionUsed
 
   const visibleDevices = useMemo(() => splitAudioDevices(devices).visible, [devices])
@@ -655,7 +674,7 @@ export default function ControlBar() {
       {/* Image preview */}
       {pastedImage && (() => {
         return (
-          <div className="flex items-center gap-2 px-3 py-1.5 bg-bg-tertiary/50 rounded-lg">
+          <div className={`${mobileMoreOpen ? 'flex' : 'hidden'} md:flex items-center gap-2 px-3 py-1.5 bg-bg-tertiary/50 rounded-lg`}>
             <img src={pastedImage} alt="screenshot" className="h-12 max-w-[200px] rounded object-contain border border-bg-hover" />
             <div className="flex flex-col gap-0.5">
               <span className="text-xs text-text-muted">已粘贴截图</span>
@@ -691,7 +710,10 @@ export default function ControlBar() {
       {/* 主控制行 */}
       <div className="grid gap-2 rounded-lg border border-bg-hover/70 bg-bg-secondary/75 p-2 shadow-sm lg:grid-cols-[minmax(0,38rem)_auto] lg:items-stretch">
         {!isExamMode && (
-          <div className="grid w-full min-w-0 grid-cols-1 gap-2 sm:grid-cols-2 lg:max-w-[38rem]">
+          <div
+            data-testid="control-bar-secondary"
+            className={`${mobileMoreOpen ? 'grid' : 'hidden'} w-full min-w-0 grid-cols-1 gap-2 sm:grid-cols-2 md:grid lg:max-w-[38rem]`}
+          >
             <div className="flex min-w-0 flex-col gap-1 lg:max-w-[19rem]">
               <span className="text-[10px] font-medium text-text-muted leading-none">会议音频 · 听面试官</span>
               <AudioDevicePicker
@@ -810,8 +832,35 @@ export default function ControlBar() {
           </button>
         )}
 
+        <button
+          type="button"
+          data-testid="control-bar-screen-ask"
+          aria-label={serverScreenLoading ? '截图审题提交中…' : '服务端截图审题'}
+          title="服务端截图审题"
+          disabled={serverScreenLoading}
+          onClick={handleServerScreenAsk}
+          className="flex md:hidden min-h-[36px] items-center gap-1.5 rounded-lg border border-accent-blue/40 bg-accent-blue/10 px-2.5 py-2 text-xs font-medium text-accent-blue flex-shrink-0 disabled:opacity-60 active:scale-95 transition-all duration-150"
+        >
+          {serverScreenLoading ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <MonitorSmartphone className="w-3.5 h-3.5" />}
+          <span>{serverScreenLoading ? '提交中…' : '截图审题'}</span>
+        </button>
+
+        <button
+          type="button"
+          data-testid="control-bar-more-toggle"
+          aria-expanded={mobileMoreOpen}
+          aria-label={mobileMoreOpen ? '收起更多控制' : '展开更多控制'}
+          onClick={() => setMobileMoreOpen((open) => !open)}
+          className="flex md:hidden min-h-[36px] items-center rounded-lg border border-bg-hover/60 bg-bg-tertiary px-2.5 py-2 text-xs font-medium text-text-secondary flex-shrink-0"
+        >
+          {mobileMoreOpen ? '收起' : '更多'}
+        </button>
+
         {!isExamMode && <ResumeMountInline className="bg-bg-primary/45" />}
 
+        <div
+          className={`${mobileMoreOpen ? 'flex' : 'hidden'} items-center gap-1.5 md:flex`}
+        >
         {streamingIds.length > 0 && (
           <button onClick={handleCancelAsk} disabled={cancellingAsk}
             className="flex items-center gap-1 min-h-[36px] min-w-[36px] justify-center px-2 py-2 bg-accent-amber/20 hover:bg-accent-amber/30 text-accent-amber text-xs rounded-lg transition-all duration-150 active:scale-95 flex-shrink-0 disabled:opacity-50"
@@ -842,8 +891,19 @@ export default function ControlBar() {
         </button>
         </div>
       </div>
+      </div>
+
+      {mobileMoreOpen && (
+        <p data-testid="control-bar-screen-hint" className="md:hidden text-[10px] text-text-muted text-center leading-snug px-1">
+          在后台子进程截主屏左半幅，该请求不写访问日志以减少终端抢焦点。若仍被终端打断，可用 <code className="text-[9px] bg-bg-tertiary px-0.5 rounded">IA_ACCESS_LOG=0</code> 启动后端关闭全部 HTTP 访问日志。须配置识图模型与屏幕录制权限。
+        </p>
+      )}
 
       {/* 快捷提示词 */}
+      <div
+        data-testid="control-bar-extra"
+        className={`${mobileMoreOpen ? 'block' : 'hidden'} space-y-1.5 md:block`}
+      >
       {quickPrompts.length > 0 && (
         <QuickPromptsRow
           prompts={orderedQuickPrompts}
@@ -888,6 +948,7 @@ export default function ControlBar() {
         >
           {asking ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Send className="w-3.5 h-3.5" />}
         </button>
+      </div>
       </div>
 
       {inputMeterOpen && (
