@@ -1,6 +1,6 @@
 {
   "name": "interview-assistant-desktop",
-  "version": "1.4.16",
+  "version": "1.4.17",
   "description": "Peanuts DS - 智能面试学习辅助助手（Electron 桌面端）",
   "appDisplayName": "Peanuts DS",
   "main": "bootstrap.js",
