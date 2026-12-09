@@ -79,6 +79,44 @@ test('packaged backend never inherits a stray auth opt-out from the user environ
   assert.strictEqual(packagedEnv.IA_AUTH_ENABLE, '1')
 })
 
+test('packaged backend binds LAN with auth when lanAccessEnabled is explicitly true', () => {
+  const packagedPaths = resolveRuntimePaths({
+    isPackaged: true,
+    resourcesPath: path.join('C:', 'fake', 'resources'),
+    appDataPath: path.join('C:', 'fake', 'app-data'),
+  })
+  const packagedEnv = buildBackendEnvironment(
+    packagedPaths,
+    { IA_AUTH_DISABLE: '1' },
+    { lanAccessEnabled: true },
+  )
+  assert.strictEqual(packagedEnv.IA_DATA_DIR, packagedPaths.dataDir)
+  assert.strictEqual(packagedEnv.IA_CONFIG_PATH, packagedPaths.configPath)
+  assert.strictEqual(packagedEnv.IA_FRONTEND_DIST, packagedPaths.frontendDist)
+  assert.strictEqual(packagedEnv.IA_BIND_HOST, '0.0.0.0')
+  assert.strictEqual(packagedEnv.IA_AUTH_ENABLE, '1')
+  assert.strictEqual('IA_AUTH_DISABLE' in packagedEnv, false)
+})
+
+test('packaged backend stays loopback and drops inherited IA_BIND_HOST when lanAccessEnabled is false', () => {
+  const packagedPaths = resolveRuntimePaths({
+    isPackaged: true,
+    resourcesPath: path.join('C:', 'fake', 'resources'),
+    appDataPath: path.join('C:', 'fake', 'app-data'),
+  })
+  const packagedEnv = buildBackendEnvironment(
+    packagedPaths,
+    { IA_BIND_HOST: '0.0.0.0', IA_AUTH_DISABLE: '1' },
+    { lanAccessEnabled: false },
+  )
+  assert.strictEqual(packagedEnv.IA_DATA_DIR, packagedPaths.dataDir)
+  assert.strictEqual(packagedEnv.IA_CONFIG_PATH, packagedPaths.configPath)
+  assert.strictEqual(packagedEnv.IA_FRONTEND_DIST, packagedPaths.frontendDist)
+  assert.strictEqual('IA_BIND_HOST' in packagedEnv, false)
+  assert.strictEqual('IA_AUTH_ENABLE' in packagedEnv, false)
+  assert.strictEqual(packagedEnv.IA_AUTH_DISABLE, '1')
+})
+
 test('development backend keeps the caller environment and stays loopback', () => {
   const devPaths = resolveRuntimePaths({
     isPackaged: false,

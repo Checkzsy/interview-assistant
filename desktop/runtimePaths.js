@@ -28,17 +28,22 @@ function resolveRuntimePaths({ isPackaged, resourcesPath, appDataPath }) {
   }
 }
 
-function buildBackendEnvironment(runtimePaths, baseEnvironment = {}) {
+function buildBackendEnvironment(runtimePaths, baseEnvironment = {}, options = {}) {
+  const { lanAccessEnabled = true } = options || {}
   const env = { ...baseEnvironment }
   if (runtimePaths.isPackaged) {
     env.IA_DATA_DIR = runtimePaths.dataDir
     env.IA_CONFIG_PATH = runtimePaths.configPath
     env.IA_FRONTEND_DIST = runtimePaths.frontendDist
-    // 打包版允许手机扫码访问：监听局域网，同时强制开启鉴权。
-    // 用户环境里的 IA_AUTH_DISABLE 不能把局域网变成无鉴权服务。
-    env.IA_BIND_HOST = '0.0.0.0'
-    env.IA_AUTH_ENABLE = '1'
-    delete env.IA_AUTH_DISABLE
+    if (lanAccessEnabled === false) {
+      delete env.IA_BIND_HOST
+    } else {
+      // 打包版允许手机扫码访问：监听局域网，同时强制开启鉴权。
+      // 用户环境里的 IA_AUTH_DISABLE 不能把局域网变成无鉴权服务。
+      env.IA_BIND_HOST = '0.0.0.0'
+      env.IA_AUTH_ENABLE = '1'
+      delete env.IA_AUTH_DISABLE
+    }
   }
   return env
 }

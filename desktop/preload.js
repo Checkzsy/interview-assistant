@@ -13,6 +13,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
   setContentProtection: (enabled) => ipcRenderer.invoke('set-content-protection', enabled),
   getWindowState: () => ipcRenderer.invoke('get-window-state'),
   getCaptureCapability: () => ipcRenderer.invoke('get-capture-capability'),
+  getLanAccess: () => ipcRenderer.invoke('get-lan-access'),
+  setLanAccess: (enabled) => ipcRenderer.invoke('set-lan-access', Boolean(enabled)),
   setClipboardWatch: (enabled) => ipcRenderer.invoke('set-clipboard-watch', Boolean(enabled)),
   onClipboardText: (listener) => {
     const wrapped = (_event, payload) => listener(payload);

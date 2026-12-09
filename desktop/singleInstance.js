@@ -48,6 +48,7 @@ function installBootstrap({
   app,
   loadMain,
   installFatal,
+  installCompileCache,
   userDataPath,
   setPath,
   gate = bootstrapGate,
@@ -61,6 +62,15 @@ function installBootstrap({
 
   const frozenPath = typeof userDataPath === 'function' ? userDataPath() : userDataPath;
   if (typeof setPath === 'function' && frozenPath) setPath('userData', frozenPath);
+
+  // 锁成功后才允许写字节码缓存；缓存初始化失败不得阻断主进程启动。
+  if (typeof installCompileCache === 'function') {
+    try {
+      installCompileCache(frozenPath);
+    } catch {
+      // 编译缓存失败不影响启动。
+    }
+  }
 
   app.on('second-instance', () => {
     gate.reveal(() => {

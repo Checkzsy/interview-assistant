@@ -38,7 +38,37 @@ const api = fakeContextBridge.exposed.api;
 test('preload exposes minimizeWindow that invokes minimize-window channel', async () => {
   invoked.length = 0;
   await api.minimizeWindow();
-  assert.equal(invoked[0], 'minimize-window');
+  assert.strictEqual(invoked[0], 'minimize-window');
+});
+
+test('preload exposes LAN access preference channels', async () => {
+  invoked.length = 0;
+  await api.getLanAccess();
+  assert.strictEqual(invoked[0], 'get-lan-access');
+
+  invoked.length = 0;
+  await api.setLanAccess(0);
+  assert.deepStrictEqual(invoked, ['set-lan-access']);
+  assert.strictEqual(invoked.length, 1);
+});
+
+test('preload coerces setLanAccess values to booleans', async () => {
+  const calls = [];
+  const original = fakeIpcRenderer.invoke;
+  fakeIpcRenderer.invoke = (channel, ...args) => {
+    calls.push([channel, ...args]);
+    return Promise.resolve();
+  };
+  try {
+    await api.setLanAccess('yes');
+    await api.setLanAccess(undefined);
+  } finally {
+    fakeIpcRenderer.invoke = original;
+  }
+  assert.deepStrictEqual(calls, [
+    ['set-lan-access', true],
+    ['set-lan-access', false],
+  ]);
 });
 
 test('preload exposes quitApp that invokes quit-app channel', async () => {
