@@ -176,7 +176,7 @@ function useMarkdownComponents(colorScheme: ColorSchemeId) {
                   customStyle={{
                     margin: 0,
                     borderRadius: 0,
-                    fontSize: '0.82rem',
+                    fontSize: '0.937em',
                     lineHeight: 1.55,
                     background: 'rgb(var(--c-code-shell-bg))',
                     padding: '0.9rem 1rem',
@@ -188,7 +188,7 @@ function useMarkdownComponents(colorScheme: ColorSchemeId) {
                 </SyntaxHighlighter>
               ) : (
                 <pre
-                  className="m-0 overflow-x-auto bg-[rgb(var(--c-code-shell-bg))] px-4 py-3 text-[0.82rem] leading-[1.55] text-text-primary"
+                  className="m-0 overflow-x-auto bg-[rgb(var(--c-code-shell-bg))] px-4 py-3 text-[0.937em] leading-[1.55] text-text-primary"
                 >
                   <code style={{ fontFamily: 'JetBrains Mono, Consolas, monospace' }}>{codeStr}</code>
                 </pre>
@@ -218,14 +218,19 @@ function AnswerMarkdownContentInner({
   answer,
   colorScheme,
   stream,
+  fontSizePx,
 }: {
   answer: string
   colorScheme: ColorSchemeId
   stream: boolean
+  fontSizePx?: number
 }) {
   const mdComponents = useMarkdownComponents(colorScheme)
   return (
-    <div className={`markdown-body text-sm text-text-primary leading-relaxed ${stream ? 'max-w-none' : ''}`}>
+    <div
+      className={`markdown-body text-sm text-text-primary leading-relaxed ${stream ? 'max-w-none' : ''}`}
+      style={fontSizePx ? { fontSize: `${fontSizePx}px`, lineHeight: 1.7 } : undefined}
+    >
       <ReactMarkdown components={mdComponents as any}>{answer}</ReactMarkdown>
     </div>
   )

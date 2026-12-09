@@ -24,6 +24,10 @@ const ASSIST_TRANSCRIPT_COLLAPSED_KEY = 'ia_assist_transcript_collapsed'
 const APP_MODE_KEY = 'ia_app_mode'
 const CLIPBOARD_ASK_KEY = 'ia_clipboard_ask_enabled'
 const GESTURE_RECT_KEY = 'ia_gesture_rect_enabled'
+const MOBILE_ANSWER_FONT_SIZE_KEY = 'ia_mobile_answer_font_size'
+
+export type MobileAnswerFontSize = 15 | 16 | 18
+const MOBILE_ANSWER_FONT_SIZES: ReadonlySet<number> = new Set([15, 16, 18])
 
 export type AppMode = 'assist' | 'review' | 'mock-interview' | 'knowledge' | 'resume-opt' | 'job-tracker' | 'prediction'
 export type JobTrackerDeepLink = {
@@ -46,6 +50,7 @@ export const __UI_PREFS_TEST_KEYS = {
   overlayMaxLines: INTERVIEW_OVERLAY_STORAGE_KEYS.maxLines,
   clipboardAskEnabled: CLIPBOARD_ASK_KEY,
   gestureRectEnabled: GESTURE_RECT_KEY,
+  mobileAnswerFontSize: MOBILE_ANSWER_FONT_SIZE_KEY,
 }
 
 const APP_MODE_VALUES: ReadonlySet<AppMode> = new Set([
@@ -76,6 +81,17 @@ function readAnswerPanelLayout(): 'cards' | 'stream' {
     /* ignore */
   }
   return 'cards'
+}
+
+function readMobileAnswerFontSize(): MobileAnswerFontSize {
+  try {
+    const raw = localStorage.getItem(MOBILE_ANSWER_FONT_SIZE_KEY)
+    const value = raw == null ? 16 : Number(raw)
+    if (MOBILE_ANSWER_FONT_SIZES.has(value)) return value as MobileAnswerFontSize
+  } catch {
+    /* ignore */
+  }
+  return 16
 }
 
 function readOverlayEnabled(): boolean {
@@ -307,6 +323,8 @@ interface UiPrefsState {
   setClipboardAskEnabled: (enabled: boolean) => void
   gestureRectEnabled: boolean
   setGestureRectEnabled: (enabled: boolean) => void
+  mobileAnswerFontSize: MobileAnswerFontSize
+  setMobileAnswerFontSize: (size: MobileAnswerFontSize) => void
 
   interviewOverlayEnabled: boolean
   interviewOverlayOpacity: number
@@ -366,6 +384,7 @@ export const useUiPrefsStore = create<UiPrefsState>((set) => ({
   assistTranscriptCollapsed: readAssistTranscriptCollapsed(),
   clipboardAskEnabled: readClipboardAskEnabled(),
   gestureRectEnabled: readGestureRectEnabled(),
+  mobileAnswerFontSize: readMobileAnswerFontSize(),
 
   interviewOverlayEnabled: readOverlayEnabled(),
   interviewOverlayOpacity: readOverlayOpacity(),
@@ -387,6 +406,14 @@ export const useUiPrefsStore = create<UiPrefsState>((set) => ({
       /* ignore */
     }
     set({ answerPanelLayout: layout })
+  },
+  setMobileAnswerFontSize: (size) => {
+    try {
+      localStorage.setItem(MOBILE_ANSWER_FONT_SIZE_KEY, String(size))
+    } catch {
+      /* ignore */
+    }
+    set({ mobileAnswerFontSize: size })
   },
   setColorScheme: (id) => {
     try {

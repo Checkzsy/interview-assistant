@@ -138,3 +138,13 @@ describe('SettingsDrawer', () => {
     expect(await screen.findByText('未保存：语音配置')).toBeInTheDocument()
   })
 })
+
+describe('SettingsDrawer mobile scrolling', () => {
+  it('scrolls its content and reserves the bottom safe area', async () => {
+    render(<SettingsDrawer />)
+
+    const content = await screen.findByTestId('settings-drawer-content')
+    expect(content.className).toContain('overflow-y-auto')
+    expect(content.className).toContain('env(safe-area-inset-bottom)')
+  })
+})

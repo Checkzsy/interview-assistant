@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ControlBar from './ControlBar'
 import { useInterviewStore } from '@/stores/configStore'
 import { useUiPrefsStore } from '@/stores/uiPrefsStore'
@@ -19,6 +19,7 @@ const apiMock = vi.hoisted(() => ({
   audioInputMonitorStart: vi.fn(),
   audioInputMonitorStatus: vi.fn(),
   audioInputMonitorStop: vi.fn(),
+  askFromServerScreen: vi.fn(),
 }))
 
 vi.mock('@/lib/api', () => ({
@@ -848,5 +849,108 @@ describe('ControlBar', () => {
     expect(screen.queryByRole('dialog', { name: '麦克风输入测试' })).not.toBeInTheDocument()
     expect(screen.queryByText('80%')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: '测试麦克风输入' })).not.toBeDisabled()
+  })
+})
+
+describe('ControlBar mobile collapse', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    localStorage.clear()
+    vi.stubGlobal('FileReader', MockFileReader as any)
+    ;(window as any).electronAPI = {
+      syncOverlayWindow: vi.fn().mockResolvedValue(undefined),
+    }
+    apiMock.ask.mockResolvedValue({ ok: true })
+    apiMock.getDevices.mockResolvedValue({ devices: [], platform: null })
+    apiMock.start.mockResolvedValue({ ok: true })
+    apiMock.stop.mockResolvedValue({ ok: true })
+    apiMock.askFromServerScreen.mockResolvedValue({ ok: true })
+    useInterviewStore.setState({
+      isRecording: false,
+      isPaused: false,
+      qaPairs: [],
+      config: null,
+      devices: [],
+      sttLoaded: true,
+      sttLoading: false,
+      sttActiveProvider: 'whisper',
+    })
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
+  })
+
+  it('collapses the device pickers and long controls behind 更多 on mobile only', () => {
+    render(<ControlBar />)
+
+    const toggle = screen.getByRole('button', { name: '展开更多控制' })
+    expect(toggle.className).toContain('md:hidden')
+    expect(screen.getByTestId('control-bar-secondary').className).toContain('hidden')
+    expect(screen.getByTestId('control-bar-secondary').className).toContain('md:grid')
+    expect(screen.getByTestId('control-bar-extra').className).toContain('hidden')
+    expect(screen.getByTestId('control-bar-extra').className).toContain('md:block')
+    expect(screen.getByTestId('control-bar-more-toggle')).toBe(toggle)
+    expect(screen.getByText('开始面试')).toBeInTheDocument()
+  })
+
+  it('expands back to the current full controls and does not persist the state', () => {
+    const before = Object.keys(localStorage)
+    render(<ControlBar />)
+
+    fireEvent.click(screen.getByRole('button', { name: '展开更多控制' }))
+    expect(screen.getByTestId('control-bar-secondary').className).not.toContain('hidden')
+    expect(screen.getByTestId('control-bar-extra').className).not.toContain('hidden')
+    expect(screen.getByRole('button', { name: '收起更多控制' })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '收起更多控制' }))
+    expect(screen.getByTestId('control-bar-secondary').className).toContain('hidden')
+    expect(Object.keys(localStorage)).toEqual(before)
+  })
+
+  it('keeps the server screen ask entry in the collapsed row while hiding the long hint', () => {
+    render(<ControlBar />)
+
+    const screenAsk = screen.getByRole('button', { name: '服务端截图审题' })
+    expect(screenAsk.className).toContain('md:hidden')
+    expect(screenAsk).not.toBeDisabled()
+    expect(screen.getByRole('button', { name: '开始面试' })).toBeInTheDocument()
+    expect(screen.queryByText(/在后台子进程截主屏左半幅/)).not.toBeInTheDocument()
+  })
+
+  it('reveals the long screenshot hint only after expanding 更多', () => {
+    render(<ControlBar />)
+
+    expect(screen.queryByText(/在后台子进程截主屏左半幅/)).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '展开更多控制' }))
+    expect(screen.getByText(/在后台子进程截主屏左半幅/)).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '收起更多控制' }))
+    expect(screen.queryByText(/在后台子进程截主屏左半幅/)).not.toBeInTheDocument()
+  })
+
+  it('submits the server screen ask once and disables the entry while in flight', async () => {
+    const pending = deferred<{ ok: boolean }>()
+    apiMock.askFromServerScreen.mockReturnValueOnce(pending.promise)
+    render(<ControlBar />)
+
+    const screenAsk = screen.getByRole('button', { name: '服务端截图审题' })
+    act(() => {
+      screenAsk.click()
+      screenAsk.click()
+    })
+
+    expect(apiMock.askFromServerScreen).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('button', { name: '截图审题提交中…' })).toBeDisabled()
+
+    await act(async () => {
+      pending.resolve({ ok: true })
+      await pending.promise
+    })
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: '服务端截图审题' })).not.toBeDisabled()
+    })
   })
 })

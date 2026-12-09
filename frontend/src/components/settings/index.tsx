@@ -280,7 +280,11 @@ export default function SettingsDrawer() {
         </div>
 
         {/* Content */}
-        <div ref={contentRef} className="flex-1 overflow-y-auto min-h-0">
+        <div
+          ref={contentRef}
+          data-testid="settings-drawer-content"
+          className="flex-1 overflow-y-auto min-h-0 pb-[env(safe-area-inset-bottom)]"
+        >
           <SettingsSearchContext.Provider value={settingsDrawerTab === 'models' ? '' : searchQuery}>
             <Suspense fallback={<div className="flex items-center justify-center py-12 text-text-muted text-sm">加载中…</div>}>
               {settingsDrawerTab === 'general' && <PreferencesTab />}

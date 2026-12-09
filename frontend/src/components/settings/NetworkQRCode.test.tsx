@@ -37,15 +37,15 @@ describe('NetworkQRCode', () => {
     delete window.electronAPI
   })
 
-  it('renders the LAN URL and QR image after network info loads', async () => {
+  it('renders the answer-view LAN URL and QR image by default', async () => {
     const json = vi.fn().mockResolvedValue({ url: 'http://192.168.1.9:8000' })
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ json }))
 
     render(<NetworkQRCode />)
 
-    expect(await screen.findByText('http://192.168.1.9:8000')).toBeInTheDocument()
+    expect(await screen.findByText('http://192.168.1.9:8000/?view=answer')).toBeInTheDocument()
     await waitFor(() => {
-      expect(QRCode.toDataURL).toHaveBeenCalledWith('http://192.168.1.9:8000', {
+      expect(QRCode.toDataURL).toHaveBeenCalledWith('http://192.168.1.9:8000/?view=answer', {
         width: 200,
         margin: 2,
         color: { dark: '#000000', light: '#ffffff' },
@@ -54,19 +54,19 @@ describe('NetworkQRCode', () => {
     expect(screen.getByRole('img', { name: 'QR Code' })).toHaveAttribute('src', 'data:image/png;base64,qr')
   })
 
-  it('switches the QR target between the full app and the answer-only view', async () => {
+  it('defaults to the answer-only view while preserving the full-app switch and token', async () => {
     const json = vi.fn().mockResolvedValue({ url: 'http://192.168.31.99:18080/?t=abc' })
     vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ json }))
 
     render(<NetworkQRCode />)
-    expect(await screen.findByText('http://192.168.31.99:18080/?t=abc')).toBeInTheDocument()
-
-    fireEvent.click(screen.getByRole('button', { name: '答题视图' }))
     expect(await screen.findByText('http://192.168.31.99:18080/?t=abc&view=answer')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '答题视图' })).toHaveAttribute('aria-pressed', 'true')
 
     fireEvent.click(screen.getByRole('button', { name: '完整界面' }))
     expect(await screen.findByText('http://192.168.31.99:18080/?t=abc')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '答题视图' }))
+    expect(await screen.findByText('http://192.168.31.99:18080/?t=abc&view=answer')).toBeInTheDocument()
   })
 
   it('stops processing network info when unmounted before fetch resolves', async () => {
@@ -130,7 +130,7 @@ describe('NetworkQRCode', () => {
 
     render(<NetworkQRCode />)
 
-    expect(await screen.findByText('http://192.168.1.9:8000')).toBeInTheDocument()
+    expect(await screen.findByText('http://192.168.1.9:8000/?view=answer')).toBeInTheDocument()
     expect(screen.queryByRole('switch', { name: '手机访问' })).not.toBeInTheDocument()
   })
 
@@ -167,7 +167,7 @@ describe('NetworkQRCode', () => {
 
     render(<NetworkQRCode />)
 
-    expect(await screen.findByText('http://192.168.1.9:8000')).toBeInTheDocument()
+    expect(await screen.findByText('http://192.168.1.9:8000/?view=answer')).toBeInTheDocument()
     expect(screen.getByRole('switch', { name: '手机访问' })).toHaveAttribute('aria-checked', 'true')
   })
 
