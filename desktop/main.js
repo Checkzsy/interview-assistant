@@ -71,6 +71,7 @@ const { createBackendLifecycle } = require('./backend-lifecycle');
 const { bootstrapGate, setRevealTarget } = require('./singleInstance');
 const { createUpdateController } = require('./updater-ipc');
 const { createNotifyTracker } = require('./updater-notify');
+const { cleanupUpdateArtifacts, resolveSdkCacheDir } = require('./update-cleanup');
 const { createOverlayCommandSender, createOverlayPassthroughController } = require('./overlayInput');
 const { createShortcutRegistry } = require('./shortcutRegistry');
 
@@ -1694,6 +1695,31 @@ app.whenReady().then(async () => {
   createWindow();
   createTray();
   registerShortcuts();
+
+  if (app.isPackaged) {
+    setImmediate(() => {
+      try {
+        const sdkCacheDir = resolveSdkCacheDir({
+          resourcesPath: process.resourcesPath,
+          appName: app.getName(),
+          localAppData: process.env.LOCALAPPDATA,
+        });
+        cleanupUpdateArtifacts({
+          downloadsDir: path.join(app.getPath('userData'), 'updates'),
+          sdkCacheDir,
+          currentVersion: app.getVersion(),
+        })
+          .then((result) => {
+            if (result.removed.length > 0) {
+              console.log(`update cleanup removed ${result.removed.length} stale file(s)`);
+            }
+          })
+          .catch(() => {});
+      } catch {
+        /* 清理失败绝不影响启动 */
+      }
+    });
+  }
 
   // 显示器热插拔（拔外接屏 / 投影切换 / 分辨率变化）后，落在已消失显示器上的
   // 窗口会变成点不到的幽灵窗口，这里统一做恢复。
