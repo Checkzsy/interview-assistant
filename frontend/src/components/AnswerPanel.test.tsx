@@ -148,4 +148,29 @@ describe('AnswerPanel empty recording state', () => {
       clientHeightSpy.mockRestore()
     }
   })
+
+  it('never lets the answer area scroll horizontally', async () => {
+    resetStores(false)
+    useInterviewStore.setState({
+      qaPairs: [
+        {
+          id: 'qa-wide',
+          question: `https://example.com/${'A'.repeat(300)}`,
+          answer: `https://example.com/${'B'.repeat(300)}`,
+          thinkContent: '',
+          isThinking: false,
+          timestamp: 1710000002,
+          questionSource: 'server_screen',
+          modelLabel: 'Lite Ark',
+          status: 'done',
+        },
+      ],
+    } as any)
+    render(<AnswerPanel />)
+
+    const scroll = await screen.findByTestId('answer-scroll')
+    expect(scroll).toHaveClass('overflow-x-hidden')
+    const questions = await screen.findAllByText(new RegExp('A{20}'))
+    expect(questions[0]).toHaveClass('break-words')
+  })
 })

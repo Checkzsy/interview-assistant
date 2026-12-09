@@ -202,7 +202,7 @@ const QACard = memo(function QACard({ qa, isStreaming, stream, colorScheme, anim
                 </span>
               )}
             </div>
-            <p className="text-sm md:text-[15px] text-text-primary leading-relaxed font-medium">{qa.question}</p>
+            <p className="text-sm md:text-[15px] text-text-primary leading-relaxed font-medium break-words">{qa.question}</p>
           </div>
         </div>
         <div className="flex items-start gap-2 sm:gap-3 pl-1 sm:pl-2">
@@ -247,7 +247,7 @@ const QACard = memo(function QACard({ qa, isStreaming, stream, colorScheme, anim
               </span>
             )}
           </div>
-          <p className="text-sm text-text-primary leading-relaxed font-medium">{qa.question}</p>
+          <p className="text-sm text-text-primary leading-relaxed font-medium break-words">{qa.question}</p>
         </div>
       </div>
 
@@ -255,8 +255,8 @@ const QACard = memo(function QACard({ qa, isStreaming, stream, colorScheme, anim
         <div className="w-7 h-7 rounded-xl bg-gradient-to-br from-accent-green/25 to-emerald-500/15 flex items-center justify-center flex-shrink-0 mt-0.5 ring-1 ring-accent-green/15">
           <span className="text-accent-green text-xs font-bold">A</span>
         </div>
-        <div className="flex-1 min-w-0 max-h-[280px] overflow-y-auto rounded-xl bg-bg-tertiary/15 p-3">
-          <div className="flex items-center gap-1.5 mb-1">
+        <div className="flex-1 min-w-0 md:max-h-[280px] overflow-y-auto overflow-x-hidden rounded-xl bg-bg-tertiary/15 p-3">
+          <div className="flex flex-wrap items-center gap-1.5 mb-1">
             {qa.modelLabel && (
               <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-bg-tertiary text-text-muted border border-bg-hover/60 font-medium">
                 {qa.modelLabel}
@@ -434,10 +434,11 @@ export default function AnswerPanel() {
   }
 
   return (
-    <div className="relative h-full min-h-0 flex flex-col">
+    <div className="relative h-full min-h-0 min-w-0 flex flex-col">
       <div
         ref={scrollContainerRef}
-        className={`flex-1 min-h-0 overflow-y-auto px-3 py-3 md:px-4 md:py-4 ${stream ? 'space-y-10' : 'space-y-5'}`}
+        data-testid="answer-scroll"
+        className={`flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-3 py-3 md:px-4 md:py-4 ${stream ? 'space-y-10' : 'space-y-5'}`}
       >
       {multiStream && (
         <div className="sticky top-0 z-10 flex items-center gap-2 px-3 py-2 rounded-lg bg-accent-amber/10 border border-accent-amber/25 text-accent-amber text-xs font-medium backdrop-blur-sm">

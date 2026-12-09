@@ -73,7 +73,7 @@ export default function MobileAnswerView() {
     <div
       ref={scrollRef}
       data-testid="mobile-answer-view"
-      className="h-dvh overflow-y-auto overscroll-contain bg-bg-primary text-text-primary"
+      className="h-dvh overflow-y-auto overflow-x-hidden overscroll-contain bg-bg-primary text-text-primary"
     >
       {!immersive && (
         <header

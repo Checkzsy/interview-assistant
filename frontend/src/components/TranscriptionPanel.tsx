@@ -125,7 +125,7 @@ export default function TranscriptionPanel() {
       <div
         ref={contentRef}
         aria-label="转写记录"
-        className="relative flex-1 overflow-y-auto p-4 space-y-2"
+        className="relative flex-1 overflow-y-auto overflow-x-hidden p-4 space-y-2"
         onScroll={updateAutoFollow}
       >
         {transcriptions.length === 0 ? (
