@@ -297,7 +297,7 @@ def test_main_stage_writes_a_manifest(tmp_path):
     assert manifest["revision"] == bundle.MODEL_REVISION
 
 
-def test_cli_output_survives_a_non_utf8_console(monkeypatch, tmp_path, capsys):
+def test_cli_output_survives_a_non_utf8_console(monkeypatch, tmp_path):
     """Windows CUDA/CI 控制台默认是 cp1252，直接 print 中文会 UnicodeEncodeError。
 
     发布 workflow 曾在 stage 下载成功后仅因最后一行 print 而整步失败。

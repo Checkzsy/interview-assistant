@@ -754,4 +754,34 @@ describe('useInterviewWS', () => {
     })
     expect(useInterviewStore.getState().transcriptions).toEqual(['快照', '新'])
   })
+
+  it('accepts events after a resync that rolls the server seq back to zero', () => {
+    render(<Harness />)
+    const ws = FakeWebSocket.instances[0]
+
+    act(() => {
+      ws.emitOpen()
+      ws.emitMessage({ type: 'transcription', seq: 500, text: '旧' })
+      vi.advanceTimersByTime(50)
+      ws.emitMessage({
+        type: 'resync',
+        seq: 0,
+        snapshot: { transcriptions: ['快照'], qa_pairs: [] },
+      })
+    })
+
+    act(() => {
+      ws.emitMessage({ type: 'transcription', seq: 1, text: '重启后' })
+    })
+
+    expect(useInterviewStore.getState().transcriptions).toEqual(['快照', '重启后'])
+
+    act(() => {
+      vi.advanceTimersByTime(50)
+    })
+    const acks = ws.sent
+      .map((payload) => JSON.parse(payload))
+      .filter((msg) => msg.type === 'ack')
+    expect(acks.at(-1)).toEqual({ type: 'ack', seq: 1 })
+  })
 })

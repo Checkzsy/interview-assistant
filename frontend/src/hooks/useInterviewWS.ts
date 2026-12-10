@@ -119,7 +119,14 @@ export function useInterviewWS(active = true) {
       }
       // resync 携带的是完整快照，先应用再看 seq。
       if (data.type === 'resync') {
-        if (seq > lastAppliedSeq.current) lastAppliedSeq.current = seq
+        if (seq < lastAppliedSeq.current) {
+          // 服务端重启后全局序号归零：快照是权威状态，序号必须跟着回退，
+          // 否则后续 seq 更小的新事件会被当成重复帧丢弃，ack 也永远卡在旧值。
+          lastAppliedSeq.current = seq
+          if (ackedSeq.current > seq) ackedSeq.current = seq
+        } else if (seq > lastAppliedSeq.current) {
+          lastAppliedSeq.current = seq
+        }
         handleMessage(data)
         scheduleAck(ws)
         return
