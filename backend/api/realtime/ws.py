@@ -46,6 +46,7 @@ class _OutboundQueue:
         self.maxsize = maxsize
         self._items: deque[tuple[dict, bool]] = deque()
         self._ready = asyncio.Event()
+        self._closed = False
 
     def put_nowait(self, data: dict, *, critical: bool = False) -> bool:
         if len(self._items) < self.maxsize:
@@ -66,13 +67,19 @@ class _OutboundQueue:
         self._ready.set()
         return True
 
-    async def get(self) -> dict:
+    def close(self):
+        self._closed = True
+        self._ready.set()
+
+    async def get(self) -> Optional[dict]:
         while True:
             if self._items:
                 data, _ = self._items.popleft()
                 if not self._items:
                     self._ready.clear()
                 return data
+            if self._closed:
+                return None
             await self._ready.wait()
 
 
@@ -124,20 +131,13 @@ async def _safe_send(ws: WebSocket, data: dict) -> bool:
 
 
 async def _sender_loop(state: _ClientState):
-    try:
-        while True:
-            print("DIAG sender wait", flush=True)
-            data = await state.queue.get()
-            print("DIAG sender got", data.get("type"), flush=True)
-            if not await _safe_send(state.ws, data):
-                print("DIAG sender closes", flush=True)
-                await _close_client(state.ws, code=status.WS_1011_INTERNAL_ERROR)
-                return
-    except asyncio.CancelledError:
-        print("DIAG sender cancelled", flush=True)
-        raise
-    finally:
-        print("DIAG sender exit", flush=True)
+    while True:
+        data = await state.queue.get()
+        if data is None:
+            return
+        if not await _safe_send(state.ws, data):
+            await _close_client(state.ws, code=status.WS_1011_INTERNAL_ERROR)
+            return
 
 
 def _start_sender(state: _ClientState):
@@ -154,39 +154,36 @@ async def _register_client(ws: WebSocket, *, protocol_v2: bool = False, start_se
     return state
 
 
+async def _stop_sender(state: _ClientState):
+    # 先投哨兵让 sender 自然退出；await 有界，绝不能把断连卡死在这里。
+    state.queue.close()
+    task = state.sender_task
+    if task is None or task.done() or task is asyncio.current_task():
+        return
+    try:
+        await asyncio.wait_for(asyncio.shield(task), timeout=SEND_TIMEOUT)
+    except asyncio.TimeoutError:
+        _log.warning("WS sender did not exit after close sentinel; cancelling")
+        task.cancel()
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        pass
+
+
 async def _unregister_client(ws: WebSocket):
     state = _client_states.pop(ws, None)
     ws_clients.discard(ws)
-    if state is None or state.sender_task is None:
+    if state is None:
         return
-    if state.sender_task is asyncio.current_task():
-        return
-    state.sender_task.cancel()
-    try:
-        await asyncio.wait_for(asyncio.shield(state.sender_task), timeout=3.0)
-        print("DIAG unreg awaited ok", flush=True)
-    except asyncio.TimeoutError:
-        print("DIAG unreg TIMEOUT done=", state.sender_task.done(), flush=True)
-        for fr in state.sender_task.get_stack():
-            print("DIAG stack:", fr.f_code.co_filename, fr.f_lineno, fr.f_code.co_name, flush=True)
-        print("DIAG coro=", state.sender_task.get_coro(), flush=True)
-    except asyncio.CancelledError:
-        print("DIAG unreg cancelled", flush=True)
-    except Exception as exc:
-        print("DIAG unreg raised", type(exc).__name__, flush=True)
+    await _stop_sender(state)
 
 
 async def _close_client(ws: WebSocket, *, code: int, reason: Optional[str] = None):
     state = _client_states.pop(ws, None)
     ws_clients.discard(ws)
-    if state is not None and state.sender_task is not None and state.sender_task is not asyncio.current_task():
-        state.sender_task.cancel()
-        try:
-            await state.sender_task
-        except asyncio.CancelledError:
-            pass
-        except Exception:
-            pass
+    if state is not None:
+        await _stop_sender(state)
     try:
         if reason is None:
             await asyncio.wait_for(ws.close(code=code), timeout=SEND_TIMEOUT)

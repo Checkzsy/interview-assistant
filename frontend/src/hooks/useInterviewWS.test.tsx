@@ -782,6 +782,6 @@ describe('useInterviewWS', () => {
     const acks = ws.sent
       .map((payload) => JSON.parse(payload))
       .filter((msg) => msg.type === 'ack')
-    expect(acks.at(-1)).toEqual({ type: 'ack', seq: 1 })
+    expect(acks[acks.length - 1]).toEqual({ type: 'ack', seq: 1 })
   })
 })
