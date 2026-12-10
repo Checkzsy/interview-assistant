@@ -4,6 +4,21 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import TranscriptionPanel from './TranscriptionPanel'
 import { useInterviewStore } from '@/stores/configStore'
 
+// 渲染探针：Mic 在面板头部渲染，面板主体每次重渲染都会重新执行到它。
+const micRenderSpy = vi.hoisted(() => vi.fn())
+
+vi.mock('lucide-react', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('lucide-react')>()
+  const { createElement } = await import('react')
+  return {
+    ...actual,
+    Mic: (props: Record<string, unknown>) => {
+      micRenderSpy()
+      return createElement(actual.Mic, props as any)
+    },
+  }
+})
+
 function setScrollMetrics(el: HTMLElement, metrics: { scrollHeight: number; clientHeight: number; scrollTop: number }) {
   Object.defineProperty(el, 'scrollHeight', { configurable: true, value: metrics.scrollHeight })
   Object.defineProperty(el, 'clientHeight', { configurable: true, value: metrics.clientHeight })
@@ -120,5 +135,46 @@ describe('TranscriptionPanel auto-follow', () => {
 
     expect(scroller.scrollTop).toBe(1000)
     expect(screen.queryByRole('button', { name: '回到最新转写' })).not.toBeInTheDocument()
+  })
+})
+
+describe('TranscriptionPanel audio level isolation', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    Element.prototype.scrollTo = vi.fn() as any
+    useInterviewStore.setState({
+      transcriptions: ['第一段', '第二段'],
+      isRecording: true,
+      audioLevel: 0.1,
+      isTranscribing: false,
+      config: { written_exam_mode: false },
+      translations: {},
+      translationErrors: [],
+    } as any)
+  })
+
+  it('updates the level meter without rerendering the transcription history', () => {
+    render(<TranscriptionPanel />)
+    expect(screen.getByText('50%')).toBeInTheDocument()
+    micRenderSpy.mockClear()
+
+    act(() => {
+      useInterviewStore.getState().setAudioLevel(0.4)
+    })
+
+    expect(screen.getByText('100%')).toBeInTheDocument()
+    expect(micRenderSpy).not.toHaveBeenCalled()
+  })
+
+  it('rerenders the panel when the transcription list changes', () => {
+    render(<TranscriptionPanel />)
+    micRenderSpy.mockClear()
+
+    act(() => {
+      useInterviewStore.getState().addTranscription('第三段')
+    })
+
+    expect(screen.getByText('第三段')).toBeInTheDocument()
+    expect(micRenderSpy).toHaveBeenCalled()
   })
 })

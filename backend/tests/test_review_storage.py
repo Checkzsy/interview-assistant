@@ -19,7 +19,11 @@ def clean_review_db():
     import sqlite3
     from services.storage.review import DB_PATH
 
-    # 删除所有数据
+    # 删除所有数据（模块导入不再自动建表，直接连库前需显式初始化）
+    review.init_db()
+    from services.storage import job_tracker
+
+    job_tracker.init_db()
     conn = sqlite3.connect(DB_PATH)
     conn.execute("DELETE FROM review_turns")
     conn.execute("DELETE FROM review_sessions")

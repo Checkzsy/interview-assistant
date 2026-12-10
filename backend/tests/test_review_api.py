@@ -27,6 +27,10 @@ def clean_review_db():
     import sqlite3
     from services.storage.review import DB_PATH
 
+    # 该文件用模块级 TestClient（不触发 lifespan），需显式建表
+    review.init_db()
+    jt.init_db()
+
     # 删除所有数据
     conn = sqlite3.connect(DB_PATH)
     conn.execute("DELETE FROM review_turns")

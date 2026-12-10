@@ -88,9 +88,6 @@ def _migrate_add_resume_summary(conn: sqlite3.Connection) -> None:
         pass
 
 
-init_db()
-
-
 def _safe_ext(filename: str) -> str:
     ext = os.path.splitext(filename or "")[1].lower()
     if ext not in (".pdf", ".docx", ".doc", ".txt", ".md"):

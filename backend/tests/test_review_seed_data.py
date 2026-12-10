@@ -7,6 +7,7 @@ from services.storage import review
 
 def seed_review_data():
     """生成一些测试面试记录"""
+    review.init_db()
     # Session 1: 已完成的后端面试
     session1 = review.create_session(
         started_at=time.time() - 86400 * 2,  # 2天前

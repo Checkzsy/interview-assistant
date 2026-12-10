@@ -54,9 +54,6 @@ def init_db():
         conn.close()
 
 
-init_db()
-
-
 def _session_type_where(session_types: Optional[tuple[str, ...]]) -> tuple[str, list[str]]:
     if not session_types:
         return "", []

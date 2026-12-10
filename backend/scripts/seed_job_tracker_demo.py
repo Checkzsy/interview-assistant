@@ -488,6 +488,8 @@ def print_seed_summary(seed_result: dict[str, Any]) -> None:
 
 
 def main() -> None:
+    jt.init_db()
+    review.init_db()
     parser = argparse.ArgumentParser(description="Seed demo data for job tracker and review timeline")
     parser.add_argument("--clean-only", action="store_true", help="只清理旧的 demo 数据，不重建")
     parser.add_argument("--no-clean", action="store_true", help="不清理旧 demo，直接追加（一般不建议）")

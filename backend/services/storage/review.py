@@ -161,9 +161,6 @@ def init_db() -> None:
         conn.close()
 
 
-init_db()
-
-
 def create_session(
     started_at: float,
     interviewer_enabled: bool,

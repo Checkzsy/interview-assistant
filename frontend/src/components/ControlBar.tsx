@@ -63,10 +63,11 @@ export default function ControlBar() {
     config,
     platformInfo,
     clearSession,
-    streamingIds,
-    qaPairs,
-    transcriptions,
-    candidateTranscriptions,
+    streamingCount,
+    qaCount,
+    transcriptionCount,
+    candidateTranscriptionCount,
+    lastCandidateTranscription,
     setToastMessage,
     lastWSError,
     setLastWSError,
@@ -87,10 +88,11 @@ export default function ControlBar() {
       config: s.config,
       platformInfo: s.platformInfo,
       clearSession: s.clearSession,
-      streamingIds: s.streamingIds,
-      qaPairs: s.qaPairs,
-      transcriptions: s.transcriptions,
-      candidateTranscriptions: s.candidateTranscriptions,
+      streamingCount: s.streamingIds.length,
+      qaCount: s.qaPairs.length,
+      transcriptionCount: s.transcriptions.length,
+      candidateTranscriptionCount: s.candidateTranscriptions.length,
+      lastCandidateTranscription: s.candidateTranscriptions[s.candidateTranscriptions.length - 1],
       setToastMessage: s.setToastMessage,
       lastWSError: s.lastWSError,
       setLastWSError: s.setLastWSError,
@@ -152,10 +154,10 @@ export default function ControlBar() {
   const showColdStartHint =
     !isExamMode &&
     !isRecording &&
-    transcriptions.length === 0 &&
-    qaPairs.length === 0 &&
+    transcriptionCount === 0 &&
+    qaCount === 0 &&
     (devices.length === 0 || selectedDevice === null)
-  const showExamStartHint = isExamMode && !isRecording && qaPairs.length === 0
+  const showExamStartHint = isExamMode && !isRecording && qaCount === 0
   const inputRef = useRef<HTMLInputElement>(null)
   const isComposingRef = useRef(false)
   const askingRef = useRef(false)
@@ -419,12 +421,12 @@ export default function ControlBar() {
   const handleClear = useCallback(async () => {
     if (clearingRef.current) return
     // 有内容时先弹统一确认框；空页面直接清，不打扰。
-    if (qaPairs.length > 0 || transcriptions.length > 0 || candidateTranscriptions.length > 0) {
+    if (qaCount > 0 || transcriptionCount > 0 || candidateTranscriptionCount > 0) {
       setShowClearConfirm(true)
       return
     }
     await performClear()
-  }, [qaPairs.length, transcriptions.length, candidateTranscriptions.length, performClear])
+  }, [qaCount, transcriptionCount, candidateTranscriptionCount, performClear])
 
   const handleCancelAsk = useCallback(async () => {
     if (cancellingAskRef.current) return
@@ -700,10 +702,10 @@ export default function ControlBar() {
           </div>
         </div>
       )}
-      {!isExamMode && candidateTranscriptions.length > 0 && (
+      {!isExamMode && candidateTranscriptionCount > 0 && (
         <div className="flex items-start gap-2 text-xs text-accent-green bg-accent-green/10 px-3 py-1.5 rounded-lg">
           <Mic className="w-3.5 h-3.5 flex-shrink-0 mt-0.5" />
-          <span className="min-w-0 break-all">我的回答记录：{candidateTranscriptions[candidateTranscriptions.length - 1]}</span>
+          <span className="min-w-0 break-all">我的回答记录：{lastCandidateTranscription}</span>
         </div>
       )}
 
@@ -861,32 +863,32 @@ export default function ControlBar() {
         <div
           className={`${mobileMoreOpen ? 'flex' : 'hidden'} items-center gap-1.5 md:flex`}
         >
-        {streamingIds.length > 0 && (
+        {streamingCount > 0 && (
           <button onClick={handleCancelAsk} disabled={cancellingAsk}
             className="flex items-center gap-1 min-h-[36px] min-w-[36px] justify-center px-2 py-2 bg-accent-amber/20 hover:bg-accent-amber/30 text-accent-amber text-xs rounded-lg transition-all duration-150 active:scale-95 flex-shrink-0 disabled:opacity-50"
             aria-label={cancellingAsk ? '正在取消生成' : '取消正在生成的回答'}
             title="取消全部正在生成的回答">
             {cancellingAsk ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <X className="w-3.5 h-3.5" />}
             <span className="hidden sm:inline">
-              {cancellingAsk ? '取消中' : streamingIds.length > 1 ? `取消生成 (${streamingIds.length})` : '取消生成'}
+              {cancellingAsk ? '取消中' : streamingCount > 1 ? `取消生成 (${streamingCount})` : '取消生成'}
             </span>
           </button>
         )}
         <button
           onClick={handleClear}
           disabled={clearing}
-          title={qaPairs.length > 30 ? `当前会话较长 (${qaPairs.length} 条), 建议清空以保持流畅` : isExamMode ? '清空当前页的 AI 答案 (不影响历史)' : '清空当前页的实时转录与 AI 答案 (不影响历史)'}
-          aria-label={qaPairs.length > 30 ? `清空当前 ${qaPairs.length} 条转录与答案` : '清空当前转录与答案'}
+          title={qaCount > 30 ? `当前会话较长 (${qaCount} 条), 建议清空以保持流畅` : isExamMode ? '清空当前页的 AI 答案 (不影响历史)' : '清空当前页的实时转录与 AI 答案 (不影响历史)'}
+          aria-label={qaCount > 30 ? `清空当前 ${qaCount} 条转录与答案` : '清空当前转录与答案'}
           className={`relative flex items-center gap-1 min-h-[36px] min-w-[36px] justify-center px-2 py-2 text-xs rounded-lg transition-all duration-150 active:scale-95 flex-shrink-0 disabled:opacity-50 ${
-            qaPairs.length > 30
+            qaCount > 30
               ? 'bg-accent-amber/20 hover:bg-accent-amber/30 text-accent-amber'
               : 'bg-bg-tertiary hover:bg-bg-hover hover:text-accent-red text-text-secondary'
           }`}
         >
           {clearing ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Trash2 className="w-3.5 h-3.5" />}
           <span className="hidden sm:inline">{clearing ? '清空中' : '清空内容'}</span>
-          {qaPairs.length > 30 && !clearing && (
-            <span className="ml-0.5 text-[10px] tabular-nums hidden md:inline">({qaPairs.length})</span>
+          {qaCount > 30 && !clearing && (
+            <span className="ml-0.5 text-[10px] tabular-nums hidden md:inline">({qaCount})</span>
           )}
         </button>
         </div>
@@ -1052,16 +1054,16 @@ export default function ControlBar() {
         <ul className="space-y-1.5">
           <li className="flex items-center justify-between gap-3 rounded-lg border border-bg-hover bg-bg-tertiary/20 px-3 py-2">
             <span className="text-text-muted">实时转录</span>
-            <span className="font-medium text-text-primary">{transcriptions.length} 条</span>
+            <span className="font-medium text-text-primary">{transcriptionCount} 条</span>
           </li>
           <li className="flex items-center justify-between gap-3 rounded-lg border border-bg-hover bg-bg-tertiary/20 px-3 py-2">
             <span className="text-text-muted">AI 答案</span>
-            <span className="font-medium text-text-primary">{qaPairs.length} 条</span>
+            <span className="font-medium text-text-primary">{qaCount} 条</span>
           </li>
-          {candidateTranscriptions.length > 0 ? (
+          {candidateTranscriptionCount > 0 ? (
             <li className="flex items-center justify-between gap-3 rounded-lg border border-bg-hover bg-bg-tertiary/20 px-3 py-2">
               <span className="text-text-muted">候选人语音</span>
-              <span className="font-medium text-text-primary">{candidateTranscriptions.length} 条</span>
+              <span className="font-medium text-text-primary">{candidateTranscriptionCount} 条</span>
             </li>
           ) : null}
         </ul>

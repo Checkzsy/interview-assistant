@@ -156,6 +156,7 @@ def create_demo_session(session_data):
 
 def main():
     """主函数"""
+    review.init_db()
     print("正在创建演示面试记录...")
 
     created_count = 0

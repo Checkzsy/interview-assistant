@@ -88,9 +88,6 @@ def init_db() -> None:
         conn.close()
 
 
-init_db()
-
-
 def _now() -> float:
     return time.time()
 

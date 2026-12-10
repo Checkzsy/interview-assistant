@@ -31,6 +31,8 @@ from services.stt.factory import (
     request_prepare,
     shutdown_preparation_lane,
 )
+from services.storage import job_tracker, knowledge, resume_history
+from services.storage import review as review_storage
 from api.realtime import ws
 from api import common, assist, analytics, resume, jobs, review, mock_interview, prediction
 from api import kb as kb_api
@@ -89,6 +91,11 @@ async def lifespan(app: FastAPI):
 
     mock_interview.init_db()
     prediction.init_db()
+    # 各存储模块的建表从 import 期迁移到这里：导入 router 不再产生建库/迁移副作用。
+    job_tracker.init_db()
+    knowledge.init_db()
+    resume_history.init_db()
+    review_storage.init_db()
 
     loop = asyncio.get_running_loop()
     queue: asyncio.Queue = asyncio.Queue(maxsize=_BQ_SIZE)
@@ -102,8 +109,7 @@ async def lifespan(app: FastAPI):
     threading.Thread(target=_preload_stt, daemon=True).start()
     assist.preload_candidate_asr_if_enabled()
     try:
-        from services.storage.resume_history import restore_active_resume
-        if restore_active_resume():
+        if resume_history.restore_active_resume():
             _log.info("Resume auto-restored from history (id=%s)", cfg.resume_active_history_id)
     except Exception as e:
         _log.debug("Resume auto-restore skipped: %s", e)
@@ -115,6 +121,12 @@ async def lifespan(app: FastAPI):
     shutdown_preparation_lane()
     dispatch_task.cancel()
     heartbeat_task.cancel()
+    for task in (dispatch_task, heartbeat_task):
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+    await ws.shutdown_clients()
 
 
 def _publish_stt_preparation(event: dict) -> None:

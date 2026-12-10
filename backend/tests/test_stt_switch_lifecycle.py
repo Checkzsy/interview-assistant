@@ -362,6 +362,13 @@ def replay(monkeypatch, tmp_path):
     monkeypatch.setattr(main, "init_auth", lambda: "")
     monkeypatch.setattr(main, "is_auth_disabled", lambda: True)
     monkeypatch.setattr(main.mock_interview, "init_db", lambda: None)
+    for storage_module in (
+        main.job_tracker,
+        main.knowledge,
+        main.resume_history,
+        main.review_storage,
+    ):
+        monkeypatch.setattr(storage_module, "init_db", lambda: None)
     for name in ("init_background_workers", "shutdown_background_workers", "stop_translate_worker"):
         monkeypatch.setattr(main.assist, name, lambda: None)
     monkeypatch.setattr(main.assist, "init_translate_worker", lambda _broadcast: None)

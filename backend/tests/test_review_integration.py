@@ -43,6 +43,7 @@ def clean_review_db():
     import sqlite3
     from services.storage.review import DB_PATH
 
+    review.init_db()
     conn = sqlite3.connect(DB_PATH)
     conn.execute("DELETE FROM review_turns")
     conn.execute("DELETE FROM review_sessions")

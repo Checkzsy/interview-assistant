@@ -6,11 +6,36 @@ import { useShallow } from 'zustand/react/shallow'
 // 译文预览最多展示最近几条（store 侧保留最近 100 条）。
 const TRANSLATION_PREVIEW = 4
 
+// 音量条单独订阅 audioLevel，避免音频音量刷新时整块转写历史跟着重渲染。
+function AudioLevelMeter() {
+  const audioLevel = useInterviewStore((s) => s.audioLevel)
+  const levelPercent = Math.min(audioLevel * 500, 100)
+
+  return (
+    <>
+      <div className="flex items-end gap-[2px] h-4">
+        {[0.6, 1.0, 0.75, 0.9, 0.5].map((scale, i) => (
+          <div
+            key={i}
+            className="w-[3px] rounded-full bg-accent-green/80 transition-all duration-75"
+            style={{
+              height: `${Math.max(15, Math.min(100, levelPercent * scale))}%`,
+              opacity: levelPercent > 5 ? 0.5 + (levelPercent / 200) : 0.2,
+            }}
+          />
+        ))}
+      </div>
+      <span className="text-[10px] text-text-muted font-mono tabular-nums w-8 text-right">
+        {Math.round(levelPercent)}%
+      </span>
+    </>
+  )
+}
+
 export default function TranscriptionPanel() {
   const transcriptions = useInterviewStore((s) => s.transcriptions)
   const transcriptionPartial = useInterviewStore((s) => s.transcriptionPartial)
   const isRecording = useInterviewStore((s) => s.isRecording)
-  const audioLevel = useInterviewStore((s) => s.audioLevel)
   const isTranscribing = useInterviewStore((s) => s.isTranscribing)
   const config = useInterviewStore((s) => s.config)
   // 契约：translations / translationErrors 的 key/条目是后端翻译消息携带的 seq。
@@ -53,7 +78,6 @@ export default function TranscriptionPanel() {
     updateAutoFollow()
   }, [updateAutoFollow])
 
-  const levelPercent = Math.min(audioLevel * 500, 100)
   const translationKeys = Object.keys(translations)
   const recentTranslations = translationKeys.slice(-TRANSLATION_PREVIEW).map((seq) => ({
     seq: Number(seq),
@@ -103,21 +127,7 @@ export default function TranscriptionPanel() {
                 转写中
               </span>
             )}
-            <div className="flex items-end gap-[2px] h-4">
-              {[0.6, 1.0, 0.75, 0.9, 0.5].map((scale, i) => (
-                <div
-                  key={i}
-                  className="w-[3px] rounded-full bg-accent-green/80 transition-all duration-75"
-                  style={{
-                    height: `${Math.max(15, Math.min(100, levelPercent * scale))}%`,
-                    opacity: levelPercent > 5 ? 0.5 + (levelPercent / 200) : 0.2,
-                  }}
-                />
-              ))}
-            </div>
-            <span className="text-[10px] text-text-muted font-mono tabular-nums w-8 text-right">
-              {Math.round(levelPercent)}%
-            </span>
+            <AudioLevelMeter />
           </div>
         )}
       </div>
