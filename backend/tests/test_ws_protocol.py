@@ -179,10 +179,15 @@ def test_slow_client_is_isolated_from_fast_client():
             await _wait_for(lambda: len(fast.sent) == 10, timeout=1.0)
             assert slow.sent == []
         finally:
+            print("DIAG gate", flush=True)
             slow.gate.set()
+            print("DIAG cancel dispatcher", flush=True)
             await _cancel(dispatcher)
+            print("DIAG unregister slow", flush=True)
             await ws_mod._unregister_client(slow)
+            print("DIAG unregister fast", flush=True)
             await ws_mod._unregister_client(fast)
+            print("DIAG finally done", flush=True)
 
         assert [frame["index"] for frame in fast.sent] == list(range(10))
         assert [frame["seq"] for frame in fast.sent] == list(range(1, 11))
