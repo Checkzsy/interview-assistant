@@ -140,7 +140,7 @@ def test_legacy_events_unchanged_and_v2_events_get_monotonic_seq():
 
         assert [frame["index"] for frame in legacy.sent] == list(range(20))
         assert all("seq" not in frame for frame in legacy.sent)
-        assert [frame["seq"] for frame in v2.sent] == list(range(1, 21))
+        assert [frame["event_seq"] for frame in v2.sent] == list(range(1, 21))
         assert [frame["index"] for frame in v2.sent] == list(range(20))
 
     asyncio.run(scenario())
@@ -158,8 +158,44 @@ def test_dispatcher_advances_seq_and_replay_buffer_without_clients():
         finally:
             await _cancel(dispatcher)
 
-        assert [event["seq"] for event in ws_mod._replay_buffer] == [1, 2, 3]
+        assert [event["event_seq"] for event in ws_mod._replay_buffer] == [1, 2, 3]
         assert list(ws_mod.ws_clients) == []
+
+    asyncio.run(scenario())
+
+
+def test_translation_row_seq_survives_v2_live_replay_and_legacy():
+    async def scenario():
+        ws_mod.init_broadcast(asyncio.get_running_loop(), asyncio.Queue())
+        legacy, live = FakeWS(), FakeWS()
+        await ws_mod._register_client(legacy)
+        await ws_mod._register_client(live, protocol_v2=True)
+        events = [
+            {"type": "transcription_translated", "seq": 7, "text": "你好"},
+            {"type": "transcription_translate_error", "seq": 7},
+        ]
+        legacy_bytes = [json.dumps(event, ensure_ascii=False).encode() for event in events]
+        dispatcher = asyncio.create_task(ws_mod.ws_dispatcher())
+        try:
+            for event in events:
+                ws_mod.broadcast(event)
+            await _wait_for(lambda: len(live.sent) == 2 and len(legacy.sent) == 2)
+
+            expected = [
+                {"type": "transcription_translated", "seq": 7, "text": "你好", "event_seq": 1},
+                {"type": "transcription_translate_error", "seq": 7, "event_seq": 2},
+            ]
+            assert live.sent == expected
+            assert [json.dumps(event, ensure_ascii=False).encode() for event in legacy.sent] == legacy_bytes
+            assert [json.dumps(event, ensure_ascii=False).encode() for event in events] == legacy_bytes
+
+            replay = FakeWS()
+            assert await ws_mod._send_v2_prelude(replay, last_seq=0, snapshot=_fixed_snapshot())
+            assert replay.sent == [{"type": "hello_ack", "protocol": 2, "event_seq": 2}, *expected]
+        finally:
+            await _cancel(dispatcher)
+            await ws_mod._unregister_client(legacy)
+            await ws_mod._unregister_client(live)
 
     asyncio.run(scenario())
 
@@ -185,7 +221,7 @@ def test_slow_client_is_isolated_from_fast_client():
             await ws_mod._unregister_client(fast)
 
         assert [frame["index"] for frame in fast.sent] == list(range(10))
-        assert [frame["seq"] for frame in fast.sent] == list(range(1, 11))
+        assert [frame["event_seq"] for frame in fast.sent] == list(range(1, 11))
 
     asyncio.run(scenario())
 
@@ -387,7 +423,7 @@ def test_replay_after_returns_none_or_in_window_events():
         assert ws_mod._replay_after(6) == ("resync", [])
         mode, events = ws_mod._replay_after(2)
         assert mode == "replay"
-        assert [event["seq"] for event in events] == [3, 4, 5]
+        assert [event["event_seq"] for event in events] == [3, 4, 5]
         assert [event["index"] for event in events] == [2, 3, 4]
 
     asyncio.run(scenario())
@@ -400,7 +436,7 @@ def test_replay_after_resyncs_when_window_is_exceeded(monkeypatch: pytest.Monkey
         for index in range(5):
             ws_mod._next_seq_event({"type": "answer_chunk", "index": index})
 
-        assert [event["seq"] for event in ws_mod._replay_buffer] == [4, 5]
+        assert [event["event_seq"] for event in ws_mod._replay_buffer] == [4, 5]
         assert ws_mod._replay_after(1) == ("resync", [])
         assert ws_mod._replay_after(0) == ("resync", [])
 
@@ -418,7 +454,7 @@ def test_v2_prelude_for_new_client_is_init_then_hello_ack():
         assert await ws_mod._send_v2_prelude(ws, last_seq=None, snapshot=snapshot)
 
         assert ws.sent[0] == snapshot
-        assert ws.sent[1] == {"type": "hello_ack", "protocol": 2, "seq": 2}
+        assert ws.sent[1] == {"type": "hello_ack", "protocol": 2, "event_seq": 2}
 
     asyncio.run(scenario())
 
@@ -432,8 +468,8 @@ def test_v2_prelude_replays_after_last_seq_without_init():
 
         assert await ws_mod._send_v2_prelude(ws, last_seq=2, snapshot=_fixed_snapshot())
 
-        assert ws.sent[0] == {"type": "hello_ack", "protocol": 2, "seq": 5}
-        assert [frame["seq"] for frame in ws.sent[1:]] == [3, 4, 5]
+        assert ws.sent[0] == {"type": "hello_ack", "protocol": 2, "event_seq": 5}
+        assert [frame["event_seq"] for frame in ws.sent[1:]] == [3, 4, 5]
         assert all(frame["type"] == "answer_chunk" for frame in ws.sent[1:])
 
     asyncio.run(scenario())
@@ -450,8 +486,8 @@ def test_v2_prelude_resyncs_with_snapshot_when_out_of_window():
 
         assert await ws_mod._send_v2_prelude(ws, last_seq=1, snapshot=snapshot)
 
-        assert ws.sent[0] == {"type": "hello_ack", "protocol": 2, "seq": 5}
-        assert ws.sent[1] == {"type": "resync", "seq": 5, "snapshot": snapshot}
+        assert ws.sent[0] == {"type": "hello_ack", "protocol": 2, "event_seq": 5}
+        assert ws.sent[1] == {"type": "resync", "event_seq": 5, "snapshot": snapshot}
 
     asyncio.run(scenario())
 
@@ -481,7 +517,7 @@ def test_v2_endpoint_records_cumulative_ack_and_starts_sender(monkeypatch: pytes
 
     asyncio.run(ws_mod.websocket_endpoint(ws))
 
-    assert ws.sent == [_fixed_snapshot(), {"type": "hello_ack", "protocol": 2, "seq": 0}]
+    assert ws.sent == [_fixed_snapshot(), {"type": "hello_ack", "protocol": 2, "event_seq": 0}]
     assert ws.acked_seq == 7
     assert ws_mod.ws_clients == set()
     assert ws_mod._client_states == {}
@@ -506,8 +542,8 @@ def test_v2_endpoint_replays_on_reconnect(monkeypatch: pytest.MonkeyPatch):
 
     ws = asyncio.run(scenario())
 
-    assert ws.sent[0] == {"type": "hello_ack", "protocol": 2, "seq": 4}
-    assert [frame["seq"] for frame in ws.sent[1:]] == [3, 4]
+    assert ws.sent[0] == {"type": "hello_ack", "protocol": 2, "event_seq": 4}
+    assert [frame["event_seq"] for frame in ws.sent[1:]] == [3, 4]
     assert [frame["index"] for frame in ws.sent[1:]] == [2, 3]
 
 
@@ -531,8 +567,8 @@ def test_v2_endpoint_resyncs_with_snapshot_when_out_of_window(monkeypatch: pytes
 
     ws = asyncio.run(scenario())
 
-    assert ws.sent[0] == {"type": "hello_ack", "protocol": 2, "seq": 4}
-    assert ws.sent[1] == {"type": "resync", "seq": 4, "snapshot": _fixed_snapshot()}
+    assert ws.sent[0] == {"type": "hello_ack", "protocol": 2, "event_seq": 4}
+    assert ws.sent[1] == {"type": "resync", "event_seq": 4, "snapshot": _fixed_snapshot()}
 
 
 def test_v2_endpoint_resyncs_when_last_seq_is_ahead_of_server_seq(monkeypatch: pytest.MonkeyPatch):
@@ -555,8 +591,8 @@ def test_v2_endpoint_resyncs_when_last_seq_is_ahead_of_server_seq(monkeypatch: p
 
     ws = asyncio.run(scenario())
 
-    assert ws.sent[0] == {"type": "hello_ack", "protocol": 2, "seq": 2}
-    assert ws.sent[1] == {"type": "resync", "seq": 2, "snapshot": _fixed_snapshot()}
+    assert ws.sent[0] == {"type": "hello_ack", "protocol": 2, "event_seq": 2}
+    assert ws.sent[1] == {"type": "resync", "event_seq": 2, "snapshot": _fixed_snapshot()}
 
 
 def test_v2_hello_upgrade_replays_events(monkeypatch: pytest.MonkeyPatch):
@@ -582,5 +618,5 @@ def test_v2_hello_upgrade_replays_events(monkeypatch: pytest.MonkeyPatch):
     ws = asyncio.run(scenario())
 
     assert ws.sent[0] == _fixed_snapshot()
-    assert ws.sent[1] == {"type": "hello_ack", "protocol": 2, "seq": 3}
-    assert [frame["seq"] for frame in ws.sent[2:]] == [2, 3]
+    assert ws.sent[1] == {"type": "hello_ack", "protocol": 2, "event_seq": 3}
+    assert [frame["event_seq"] for frame in ws.sent[2:]] == [2, 3]

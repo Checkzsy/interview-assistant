@@ -203,7 +203,9 @@ def _next_seq_event(data: dict) -> dict:
     global _global_seq
     _global_seq += 1
     event = dict(data)
-    event["seq"] = _global_seq
+    # 传输层序号与业务字段分离：部分事件（如 transcription_translated）自带业务 seq
+    # （转录行号），不能被传输序号覆盖。
+    event["event_seq"] = _global_seq
     _replay_buffer.append(event)
     return event
 
@@ -217,10 +219,10 @@ def _replay_after(last_seq: int) -> tuple[str, list[dict]]:
         return "none", []
     if not _replay_buffer:
         return "resync", []
-    earliest = _replay_buffer[0].get("seq", _global_seq + 1)
+    earliest = _replay_buffer[0].get("event_seq", _global_seq + 1)
     if last_seq + 1 < earliest:
         return "resync", []
-    return "replay", [dict(event) for event in _replay_buffer if event.get("seq", 0) > last_seq]
+    return "replay", [dict(event) for event in _replay_buffer if event.get("event_seq", 0) > last_seq]
 
 
 def _current_init_payload() -> dict:
@@ -385,13 +387,13 @@ async def _send_v2_prelude(ws: WebSocket, *, last_seq: Optional[int], snapshot: 
     frames: list[dict] = []
     if last_seq is None:
         frames.append(snapshot)
-    frames.append({"type": "hello_ack", "protocol": 2, "seq": boundary})
+    frames.append({"type": "hello_ack", "protocol": 2, "event_seq": boundary})
     if last_seq is not None:
         mode, replay = _replay_after(last_seq)
         if mode == "replay":
             frames.extend(replay)
         elif mode == "resync":
-            frames.append({"type": "resync", "seq": boundary, "snapshot": snapshot})
+            frames.append({"type": "resync", "event_seq": boundary, "snapshot": snapshot})
     for frame in frames:
         if not await _safe_send(ws, frame):
             return False
@@ -408,7 +410,7 @@ async def _handle_hello(ws: WebSocket, state: _ClientState, msg: dict):
     snapshot = _current_init_payload()
     mode, replay = _replay_after(last_seq) if last_seq is not None else ("none", [])
     state.queue.put_nowait(
-        {"type": "hello_ack", "protocol": 2, "seq": boundary},
+        {"type": "hello_ack", "protocol": 2, "event_seq": boundary},
         critical=True,
     )
     if mode == "replay":
@@ -416,7 +418,7 @@ async def _handle_hello(ws: WebSocket, state: _ClientState, msg: dict):
             state.queue.put_nowait(event, critical=_is_terminal_event(event))
     elif mode == "resync":
         state.queue.put_nowait(
-            {"type": "resync", "seq": boundary, "snapshot": snapshot},
+            {"type": "resync", "event_seq": boundary, "snapshot": snapshot},
             critical=True,
         )
 

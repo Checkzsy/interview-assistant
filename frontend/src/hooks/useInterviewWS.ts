@@ -25,9 +25,9 @@ export function useInterviewWS(active = true) {
   const reconnectAttempts = useRef(0)
   const shouldReconnect = useRef(true)
   const lastServerPongAt = useRef(0)
-  // 协议 v2：已应用到 store 的最大全局 seq；重连时作为 last_seq 带回服务端。
+  // 协议 v2：已应用到 store 的最大传输序号 event_seq；重连时作为 last_seq 带回服务端。
   const lastAppliedSeq = useRef(0)
-  // 已上行 ack 的最大 seq，避免重复 ack。
+  // 已上行 ack 的最大传输序号，避免重复 ack。
   const ackedSeq = useRef(0)
   const ackTimer = useRef<number | null>(null)
 
@@ -112,7 +112,9 @@ export function useInterviewWS(active = true) {
         return
       }
       if (data.type === 'pong') return
-      const seq = typeof data.seq === 'number' ? data.seq : null
+      // 传输层序号独立于业务字段：event_seq 用于去重/乱序/ack；消息自带的 seq
+      // 是业务值（如翻译的转录行号），不参与排序。
+      const seq = typeof data.event_seq === 'number' ? data.event_seq : null
       if (seq === null) {
         handleMessage(data)
         return

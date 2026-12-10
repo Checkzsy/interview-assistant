@@ -67,6 +67,8 @@ describe('useInterviewWS', () => {
       streamingIds: [],
       currentStreamingId: null,
       transcriptions: [],
+      translations: {},
+      translationErrors: [],
       isPaused: false,
       wsConnected: false,
       isRecording: false,
@@ -291,6 +293,60 @@ describe('useInterviewWS', () => {
     expect(state.translations).toEqual({ 12: '你好' })
     expect(state.translationErrors).toEqual([13])
   })
+
+  it('orders v2 translation frames by event_seq while keeping the row seq as the store key', () => {
+    render(<Harness />)
+    const ws = FakeWebSocket.instances[0]
+
+    act(() => {
+      ws.emitOpen()
+      ws.emitMessage({ type: 'transcription_translate_error', seq: 12, event_seq: 1 })
+      ws.emitMessage({ type: 'transcription_translated', seq: 12, text: '你好', event_seq: 2 })
+      // 过期/重复 event_seq 必须被丢弃，不能把已成功的第 12 行重新标错。
+      ws.emitMessage({ type: 'transcription_translate_error', seq: 12, event_seq: 1 })
+      // 业务行号 seq=5 < 12，但传输序号 event_seq=3 递增，必须正常应用。
+      ws.emitMessage({ type: 'transcription_translated', seq: 5, text: '前一行', event_seq: 3 })
+      ws.emitMessage({ type: 'transcription_translate_error', seq: 5, event_seq: 4 })
+    })
+
+    const state = useInterviewStore.getState()
+    expect(state.translations).toEqual({ 5: '前一行', 12: '你好' })
+    expect(state.translationErrors).toEqual([5])
+
+    act(() => {
+      vi.advanceTimersByTime(50)
+    })
+    const acks = ws.sent
+      .map((payload) => JSON.parse(payload))
+      .filter((msg) => msg.type === 'ack')
+    expect(acks).toEqual([{ type: 'ack', seq: 4 }])
+  })
+
+  it('never treats a legacy translation seq as the transport sequence', () => {
+    render(<Harness />)
+    const ws = FakeWebSocket.instances[0]
+
+    act(() => {
+      ws.emitOpen()
+      ws.emitMessage({ type: 'transcription', event_seq: 1, text: '一' })
+      // 旧帧没有 event_seq，seq 只是翻译行号，不能被累计为传输序号。
+      ws.emitMessage({ type: 'transcription_translated', seq: 12, text: '你好' })
+      ws.emitMessage({ type: 'transcription', event_seq: 2, text: '二' })
+    })
+
+    const state = useInterviewStore.getState()
+    expect(state.transcriptions).toEqual(['一', '二'])
+    expect(state.translations).toEqual({ 12: '你好' })
+
+    act(() => {
+      vi.advanceTimersByTime(50)
+    })
+    const acks = ws.sent
+      .map((payload) => JSON.parse(payload))
+      .filter((msg) => msg.type === 'ack')
+    expect(acks).toEqual([{ type: 'ack', seq: 2 }])
+  })
+
   it('does not connect while inactive and connects after activation', () => {
     const { rerender } = render(<Harness active={false} />)
 
@@ -623,16 +679,16 @@ describe('useInterviewWS', () => {
     expect(FakeWebSocket.instances[0].url).toBe('ws://example.test/ws?protocol=2')
   })
 
-  it('drops duplicate and out-of-order seq events and acks cumulatively', () => {
+  it('drops duplicate and out-of-order event_seq events and acks cumulatively', () => {
     render(<Harness />)
     const ws = FakeWebSocket.instances[0]
 
     act(() => {
       ws.emitOpen()
-      ws.emitMessage({ type: 'transcription', seq: 5, text: '一' })
-      ws.emitMessage({ type: 'transcription', seq: 5, text: '一' })
-      ws.emitMessage({ type: 'transcription', seq: 4, text: '旧' })
-      ws.emitMessage({ type: 'transcription', seq: 6, text: '二' })
+      ws.emitMessage({ type: 'transcription', event_seq: 5, text: '一' })
+      ws.emitMessage({ type: 'transcription', event_seq: 5, text: '一' })
+      ws.emitMessage({ type: 'transcription', event_seq: 4, text: '旧' })
+      ws.emitMessage({ type: 'transcription', event_seq: 6, text: '二' })
     })
 
     expect(useInterviewStore.getState().transcriptions).toEqual(['一', '二'])
@@ -653,7 +709,7 @@ describe('useInterviewWS', () => {
 
     act(() => {
       first.emitOpen()
-      first.emitMessage({ type: 'transcription', seq: 7, text: '七' })
+      first.emitMessage({ type: 'transcription', event_seq: 7, text: '七' })
       vi.advanceTimersByTime(50)
       first.emitClose()
     })
@@ -670,8 +726,8 @@ describe('useInterviewWS', () => {
       // A reconnect can still be answered with an init snapshot; it must not
       // reset the in-memory sequence, so an already-applied event stays dropped.
       second.emitMessage({ type: 'init', transcriptions: [] })
-      second.emitMessage({ type: 'transcription', seq: 7, text: '七' })
-      second.emitMessage({ type: 'transcription', seq: 8, text: '八' })
+      second.emitMessage({ type: 'transcription', event_seq: 7, text: '七' })
+      second.emitMessage({ type: 'transcription', event_seq: 8, text: '八' })
     })
 
     expect(useInterviewStore.getState().transcriptions).toEqual(['八'])
@@ -683,8 +739,8 @@ describe('useInterviewWS', () => {
 
     act(() => {
       first.emitOpen()
-      first.emitMessage({ type: 'transcription', seq: 3, text: '三' })
-      first.emitMessage({ type: 'transcription', seq: 5, text: '五' })
+      first.emitMessage({ type: 'transcription', event_seq: 3, text: '三' })
+      first.emitMessage({ type: 'transcription', event_seq: 5, text: '五' })
     })
 
     expect(first.closed).toBe(true)
@@ -699,8 +755,8 @@ describe('useInterviewWS', () => {
 
     act(() => {
       second.emitOpen()
-      second.emitMessage({ type: 'transcription', seq: 4, text: '四' })
-      second.emitMessage({ type: 'transcription', seq: 5, text: '五' })
+      second.emitMessage({ type: 'transcription', event_seq: 4, text: '四' })
+      second.emitMessage({ type: 'transcription', event_seq: 5, text: '五' })
     })
 
     expect(useInterviewStore.getState().transcriptions).toEqual(['三', '四', '五'])
@@ -712,9 +768,9 @@ describe('useInterviewWS', () => {
 
     act(() => {
       ws.emitOpen()
-      ws.emitMessage({ type: 'transcription', seq: 10, text: '十' })
-      ws.emitMessage({ type: 'hello_ack', protocol: 2, seq: 12 })
-      ws.emitMessage({ type: 'transcription', seq: 11, text: '十一' })
+      ws.emitMessage({ type: 'transcription', event_seq: 10, text: '十' })
+      ws.emitMessage({ type: 'hello_ack', protocol: 2, event_seq: 12 })
+      ws.emitMessage({ type: 'transcription', event_seq: 11, text: '十一' })
     })
 
     expect(useInterviewStore.getState().transcriptions).toEqual(['十', '十一'])
@@ -726,10 +782,10 @@ describe('useInterviewWS', () => {
 
     act(() => {
       ws.emitOpen()
-      ws.emitMessage({ type: 'transcription', seq: 20, text: '旧' })
+      ws.emitMessage({ type: 'transcription', event_seq: 20, text: '旧' })
       ws.emitMessage({
         type: 'resync',
-        seq: 40,
+        event_seq: 40,
         snapshot: {
           transcriptions: ['快照'],
           qa_pairs: [{ id: 'q-snap', question: '快照问题', answer: '快照答案', timestamp: 1 }],
@@ -750,7 +806,7 @@ describe('useInterviewWS', () => {
     expect(acks).toEqual([{ type: 'ack', seq: 40 }])
 
     act(() => {
-      ws.emitMessage({ type: 'transcription', seq: 41, text: '新' })
+      ws.emitMessage({ type: 'transcription', event_seq: 41, text: '新' })
     })
     expect(useInterviewStore.getState().transcriptions).toEqual(['快照', '新'])
   })
@@ -761,17 +817,17 @@ describe('useInterviewWS', () => {
 
     act(() => {
       ws.emitOpen()
-      ws.emitMessage({ type: 'transcription', seq: 500, text: '旧' })
+      ws.emitMessage({ type: 'transcription', event_seq: 500, text: '旧' })
       vi.advanceTimersByTime(50)
       ws.emitMessage({
         type: 'resync',
-        seq: 0,
+        event_seq: 0,
         snapshot: { transcriptions: ['快照'], qa_pairs: [] },
       })
     })
 
     act(() => {
-      ws.emitMessage({ type: 'transcription', seq: 1, text: '重启后' })
+      ws.emitMessage({ type: 'transcription', event_seq: 1, text: '重启后' })
     })
 
     expect(useInterviewStore.getState().transcriptions).toEqual(['快照', '重启后'])
