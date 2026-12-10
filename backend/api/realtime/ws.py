@@ -126,12 +126,18 @@ async def _safe_send(ws: WebSocket, data: dict) -> bool:
 async def _sender_loop(state: _ClientState):
     try:
         while True:
+            print("DIAG sender wait", flush=True)
             data = await state.queue.get()
+            print("DIAG sender got", data.get("type"), flush=True)
             if not await _safe_send(state.ws, data):
+                print("DIAG sender closes", flush=True)
                 await _close_client(state.ws, code=status.WS_1011_INTERNAL_ERROR)
                 return
     except asyncio.CancelledError:
+        print("DIAG sender cancelled", flush=True)
         raise
+    finally:
+        print("DIAG sender exit", flush=True)
 
 
 def _start_sender(state: _ClientState):
@@ -157,11 +163,17 @@ async def _unregister_client(ws: WebSocket):
         return
     state.sender_task.cancel()
     try:
-        await state.sender_task
+        await asyncio.wait_for(asyncio.shield(state.sender_task), timeout=3.0)
+        print("DIAG unreg awaited ok", flush=True)
+    except asyncio.TimeoutError:
+        print("DIAG unreg TIMEOUT done=", state.sender_task.done(), flush=True)
+        for fr in state.sender_task.get_stack():
+            print("DIAG stack:", fr.f_code.co_filename, fr.f_lineno, fr.f_code.co_name, flush=True)
+        print("DIAG coro=", state.sender_task.get_coro(), flush=True)
     except asyncio.CancelledError:
-        pass
-    except Exception:
-        pass
+        print("DIAG unreg cancelled", flush=True)
+    except Exception as exc:
+        print("DIAG unreg raised", type(exc).__name__, flush=True)
 
 
 async def _close_client(ws: WebSocket, *, code: int, reason: Optional[str] = None):
