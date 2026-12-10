@@ -169,6 +169,7 @@ def import_sessions_to_db(sessions: List[Dict[str, Any]]) -> int:
 
 def main():
     """主函数"""
+    review.init_db()
     backend_dir = Path(__file__).parent.parent
     log_dir = backend_dir.parent / 'log'
 
@@ -212,7 +213,6 @@ def main():
 
     # 显示统计
     try:
-        from services.storage import review
         total = len(review.get_sessions())
         print(f"\n数据库中现有 {total} 场面试记录")
     except Exception:

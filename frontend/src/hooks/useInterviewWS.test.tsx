@@ -4,8 +4,10 @@ import { useInterviewWS } from './useInterviewWS'
 import { useInterviewStore } from '@/stores/configStore'
 import { useUiPrefsStore } from '@/stores/uiPrefsStore'
 
+const buildWsUrlMock = vi.hoisted(() => vi.fn((path: string) => `ws://example.test${path}`))
+
 vi.mock('@/lib/backendUrl', () => ({
-  buildWsUrl: vi.fn(() => 'ws://example.test/ws'),
+  buildWsUrl: buildWsUrlMock,
 }))
 
 class FakeWebSocket {
@@ -57,6 +59,7 @@ function Harness({ active = true }: { active?: boolean }) {
 describe('useInterviewWS', () => {
   beforeEach(() => {
     FakeWebSocket.instances = []
+    buildWsUrlMock.mockClear()
     vi.useFakeTimers()
     vi.stubGlobal('WebSocket', FakeWebSocket as unknown as typeof WebSocket)
     useInterviewStore.setState({
@@ -612,5 +615,143 @@ describe('useInterviewWS', () => {
 
     const toasts = useInterviewStore.getState().toasts
     expect(toasts.some((t) => t.message === '没有可用的识图模型' && t.level === 'error')).toBe(true)
+  })
+
+  it('negotiates protocol v2 on connect', () => {
+    render(<Harness />)
+
+    expect(FakeWebSocket.instances[0].url).toBe('ws://example.test/ws?protocol=2')
+  })
+
+  it('drops duplicate and out-of-order seq events and acks cumulatively', () => {
+    render(<Harness />)
+    const ws = FakeWebSocket.instances[0]
+
+    act(() => {
+      ws.emitOpen()
+      ws.emitMessage({ type: 'transcription', seq: 5, text: '一' })
+      ws.emitMessage({ type: 'transcription', seq: 5, text: '一' })
+      ws.emitMessage({ type: 'transcription', seq: 4, text: '旧' })
+      ws.emitMessage({ type: 'transcription', seq: 6, text: '二' })
+    })
+
+    expect(useInterviewStore.getState().transcriptions).toEqual(['一', '二'])
+
+    act(() => {
+      vi.advanceTimersByTime(50)
+    })
+
+    const acks = ws.sent
+      .map((payload) => JSON.parse(payload))
+      .filter((msg) => msg.type === 'ack')
+    expect(acks).toEqual([{ type: 'ack', seq: 6 }])
+  })
+
+  it('reconnects with last_seq and keeps it across the init snapshot', () => {
+    render(<Harness />)
+    const first = FakeWebSocket.instances[0]
+
+    act(() => {
+      first.emitOpen()
+      first.emitMessage({ type: 'transcription', seq: 7, text: '七' })
+      vi.advanceTimersByTime(50)
+      first.emitClose()
+    })
+
+    act(() => {
+      vi.advanceTimersByTime(1000)
+    })
+
+    const second = FakeWebSocket.instances[1]
+    expect(second.url).toBe('ws://example.test/ws?protocol=2&last_seq=7')
+
+    act(() => {
+      second.emitOpen()
+      // A reconnect can still be answered with an init snapshot; it must not
+      // reset the in-memory sequence, so an already-applied event stays dropped.
+      second.emitMessage({ type: 'init', transcriptions: [] })
+      second.emitMessage({ type: 'transcription', seq: 7, text: '七' })
+      second.emitMessage({ type: 'transcription', seq: 8, text: '八' })
+    })
+
+    expect(useInterviewStore.getState().transcriptions).toEqual(['八'])
+  })
+
+  it('reconnects with last_seq when a seq gap is detected', () => {
+    render(<Harness />)
+    const first = FakeWebSocket.instances[0]
+
+    act(() => {
+      first.emitOpen()
+      first.emitMessage({ type: 'transcription', seq: 3, text: '三' })
+      first.emitMessage({ type: 'transcription', seq: 5, text: '五' })
+    })
+
+    expect(first.closed).toBe(true)
+    expect(useInterviewStore.getState().transcriptions).toEqual(['三'])
+
+    act(() => {
+      vi.advanceTimersByTime(1000)
+    })
+
+    const second = FakeWebSocket.instances[1]
+    expect(second.url).toBe('ws://example.test/ws?protocol=2&last_seq=3')
+
+    act(() => {
+      second.emitOpen()
+      second.emitMessage({ type: 'transcription', seq: 4, text: '四' })
+      second.emitMessage({ type: 'transcription', seq: 5, text: '五' })
+    })
+
+    expect(useInterviewStore.getState().transcriptions).toEqual(['三', '四', '五'])
+  })
+
+  it('does not let hello_ack skip events that still need replay', () => {
+    render(<Harness />)
+    const ws = FakeWebSocket.instances[0]
+
+    act(() => {
+      ws.emitOpen()
+      ws.emitMessage({ type: 'transcription', seq: 10, text: '十' })
+      ws.emitMessage({ type: 'hello_ack', protocol: 2, seq: 12 })
+      ws.emitMessage({ type: 'transcription', seq: 11, text: '十一' })
+    })
+
+    expect(useInterviewStore.getState().transcriptions).toEqual(['十', '十一'])
+  })
+
+  it('rebuilds state from a resync snapshot', () => {
+    render(<Harness />)
+    const ws = FakeWebSocket.instances[0]
+
+    act(() => {
+      ws.emitOpen()
+      ws.emitMessage({ type: 'transcription', seq: 20, text: '旧' })
+      ws.emitMessage({
+        type: 'resync',
+        seq: 40,
+        snapshot: {
+          transcriptions: ['快照'],
+          qa_pairs: [{ id: 'q-snap', question: '快照问题', answer: '快照答案', timestamp: 1 }],
+        },
+      })
+    })
+
+    const state = useInterviewStore.getState()
+    expect(state.transcriptions).toEqual(['快照'])
+    expect(state.qaPairs.map((qa) => qa.id)).toEqual(['q-snap'])
+
+    act(() => {
+      vi.advanceTimersByTime(50)
+    })
+    const acks = ws.sent
+      .map((payload) => JSON.parse(payload))
+      .filter((msg) => msg.type === 'ack')
+    expect(acks).toEqual([{ type: 'ack', seq: 40 }])
+
+    act(() => {
+      ws.emitMessage({ type: 'transcription', seq: 41, text: '新' })
+    })
+    expect(useInterviewStore.getState().transcriptions).toEqual(['快照', '新'])
   })
 })

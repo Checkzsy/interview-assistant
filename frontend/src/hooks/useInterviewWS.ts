@@ -10,6 +10,8 @@ const RECONNECT_BACKOFF_MS = [1000, 2000, 4000, 8000, 16000, 30000]
 const CLIENT_PING_INTERVAL_MS = 25000
 // pong 超时阈值：若超过该时长没收到任何服务端帧（pong/ping/普通广播），视为僵尸。
 const PONG_TIMEOUT_MS = 60000
+// 累计 ack 的节流窗口（ms）：合并高频事件，避免每个广播帧都上行一条 ack。
+const ACK_THROTTLE_MS = 50
 
 interface WsMsg {
   type: string
@@ -23,6 +25,11 @@ export function useInterviewWS(active = true) {
   const reconnectAttempts = useRef(0)
   const shouldReconnect = useRef(true)
   const lastServerPongAt = useRef(0)
+  // 协议 v2：已应用到 store 的最大全局 seq；重连时作为 last_seq 带回服务端。
+  const lastAppliedSeq = useRef(0)
+  // 已上行 ack 的最大 seq，避免重复 ack。
+  const ackedSeq = useRef(0)
+  const ackTimer = useRef<number | null>(null)
 
   const scheduleReconnect = () => {
     if (!shouldReconnect.current) return
@@ -33,6 +40,32 @@ export function useInterviewWS(active = true) {
     reconnectTimer.current = window.setTimeout(connect, delay)
   }
 
+  const flushAck = (ws: WebSocket) => {
+    ackTimer.current = null
+    const seq = lastAppliedSeq.current
+    if (seq <= ackedSeq.current) return
+    if (ws.readyState !== WebSocket.OPEN) return
+    ackedSeq.current = seq
+    try {
+      ws.send(JSON.stringify({ type: 'ack', seq }))
+    } catch (err) {
+      console.warn('[ws] send ack failed', err)
+    }
+  }
+
+  const scheduleAck = (ws: WebSocket) => {
+    if (ackTimer.current) return
+    ackTimer.current = window.setTimeout(() => flushAck(ws), ACK_THROTTLE_MS)
+  }
+
+  const buildProtocolUrl = () => {
+    const base = buildWsUrl('/ws')
+    const sep = base.includes('?') ? '&' : '?'
+    const params = ['protocol=2']
+    if (lastAppliedSeq.current > 0) params.push(`last_seq=${lastAppliedSeq.current}`)
+    return `${base}${sep}${params.join('&')}`
+  }
+
   const connect = () => {
     if (
       wsRef.current?.readyState === WebSocket.OPEN
@@ -40,7 +73,7 @@ export function useInterviewWS(active = true) {
     ) return
     let ws: WebSocket
     try {
-      ws = new WebSocket(buildWsUrl('/ws'))
+      ws = new WebSocket(buildProtocolUrl())
     } catch (err) {
       console.warn('[ws] failed to construct WebSocket', err)
       scheduleReconnect()
@@ -79,11 +112,39 @@ export function useInterviewWS(active = true) {
         return
       }
       if (data.type === 'pong') return
+      const seq = typeof data.seq === 'number' ? data.seq : null
+      if (seq === null) {
+        handleMessage(data)
+        return
+      }
+      // resync 携带的是完整快照，先应用再看 seq。
+      if (data.type === 'resync') {
+        if (seq > lastAppliedSeq.current) lastAppliedSeq.current = seq
+        handleMessage(data)
+        scheduleAck(ws)
+        return
+      }
+      // hello_ack 只告知服务端当前 seq，不能当作已应用：重连时后面的重放还没有到。
+      if (data.type === 'hello_ack') return
+      // 旧帧/重复帧：已应用过或乱序到达，丢弃。
+      if (seq <= lastAppliedSeq.current) return
+      // 序号空洞：主动断开，onclose 会带 last_seq 重连，由服务端重放补齐。
+      if (lastAppliedSeq.current > 0 && seq > lastAppliedSeq.current + 1) {
+        console.warn('[ws] seq gap detected; reconnecting for replay', lastAppliedSeq.current, seq)
+        try { ws.close() } catch (err) { console.warn('[ws] close after seq gap failed', err) }
+        return
+      }
+      lastAppliedSeq.current = seq
       handleMessage(data)
+      scheduleAck(ws)
     }
     ws.onclose = (ev) => {
       if (wsRef.current !== ws) return
       wsRef.current = null
+      if (ackTimer.current) {
+        clearTimeout(ackTimer.current)
+        ackTimer.current = null
+      }
       useInterviewStore.getState().setWsConnected(false)
       if (!shouldReconnect.current) return
       if (ev && ev.code === 1008) {
@@ -106,19 +167,25 @@ export function useInterviewWS(active = true) {
     if (msg.type.startsWith('answer_') && (msg as { exam_preflight_id?: string }).exam_preflight_id) return
     switch (msg.type) {
       case 'init':
-        s.setInitData(msg as Parameters<typeof s.setInitData>[0])
-        if (typeof msg.transcription_partial === 'string') {
-          s.setTranscriptionPartial(msg.transcription_partial)
+      case 'resync': {
+        // resync 的 snapshot 与 init 同构，复用同一套状态重建逻辑。
+        const snapshot: WsMsg = msg.type === 'resync'
+          ? ((msg.snapshot as WsMsg | undefined) ?? { type: 'init' })
+          : msg
+        s.setInitData(snapshot as Parameters<typeof s.setInitData>[0])
+        if (typeof snapshot.transcription_partial === 'string') {
+          s.setTranscriptionPartial(snapshot.transcription_partial)
         }
-        if (msg.stt_preparation) {
+        if (snapshot.stt_preparation) {
           s.applySttPreparation(
-            msg.stt_preparation as Parameters<typeof s.applySttPreparation>[0],
-            msg.stt_config_version as string | undefined,
+            snapshot.stt_preparation as Parameters<typeof s.applySttPreparation>[0],
+            snapshot.stt_config_version as string | undefined,
           )
-        } else if (msg.stt_config_version) {
-          s.setSttConfigVersion(msg.stt_config_version as string)
+        } else if (snapshot.stt_config_version) {
+          s.setSttConfigVersion(snapshot.stt_config_version as string)
         }
         break
+      }
       case 'stt_preparation':
         // The snapshot root revision is authoritative and the store rejects
         // anything older, so a late frame can never move the UI backwards. The
@@ -309,6 +376,10 @@ export function useInterviewWS(active = true) {
     const teardown = () => {
       shouldReconnect.current = false
       reconnectAttempts.current = 0
+      if (ackTimer.current) {
+        clearTimeout(ackTimer.current)
+        ackTimer.current = null
+      }
       if (reconnectTimer.current) {
         clearTimeout(reconnectTimer.current)
         reconnectTimer.current = null

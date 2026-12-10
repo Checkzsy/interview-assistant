@@ -272,7 +272,7 @@ class AudioCapture:
         return result
 
     @staticmethod
-    def get_platform_info() -> dict:
+    def get_platform_info(devices: Optional[list[dict]] = None) -> dict:
         system = platform.system()
         info = {
             "platform": system,
@@ -280,29 +280,26 @@ class AudioCapture:
             "instructions": "",
             "has_loopback": False,
         }
-        if system == "Darwin":
-            devices = AudioCapture.list_devices()
+        if system in ("Darwin", "Windows"):
+            if devices is None:
+                devices = AudioCapture.list_devices()
             has_loopback = any(d["is_loopback"] for d in devices)
             info["has_loopback"] = has_loopback
             if not has_loopback:
                 info["needs_virtual_device"] = True
-                info["instructions"] = (
-                    "⚠️ 未检测到系统音频捕获设备！\n\n"
-                    "请安装 BlackHole 虚拟音频设备：\n"
-                    "  brew install blackhole-2ch\n"
-                    "然后在「音频 MIDI 设置」中创建多输出设备。"
-                )
-        elif system == "Windows":
-            devices = AudioCapture.list_devices()
-            has_loopback = any(d["is_loopback"] for d in devices)
-            info["has_loopback"] = has_loopback
-            if not has_loopback:
-                info["needs_virtual_device"] = True
-                info["instructions"] = (
-                    "⚠️ 未检测到系统音频输出设备！\n\n"
-                    "请安装 soundcard：\n"
-                    "  pip install soundcard"
-                )
+                if system == "Darwin":
+                    info["instructions"] = (
+                        "⚠️ 未检测到系统音频捕获设备！\n\n"
+                        "请安装 BlackHole 虚拟音频设备：\n"
+                        "  brew install blackhole-2ch\n"
+                        "然后在「音频 MIDI 设置」中创建多输出设备。"
+                    )
+                else:
+                    info["instructions"] = (
+                        "⚠️ 未检测到系统音频输出设备！\n\n"
+                        "请安装 soundcard：\n"
+                        "  pip install soundcard"
+                    )
         return info
 
     # ------------------------------------------------------------------
@@ -582,6 +579,8 @@ class AudioCapture:
             return False
 
     def _emit_device_event(self, event: dict):
+        # 热插拔后设备列表已过期；即使没有事件 handler 也要失效，避免旧列表被继续返回。
+        invalidate_device_cache()
         handler = self._on_device_event
         if not handler:
             return
@@ -808,8 +807,52 @@ class AudioCapture:
 
 
 # ---------------------------------------------------------------------------
+# Device enumeration cache
+# ---------------------------------------------------------------------------
+# 设备枚举在 Windows 上可能触发 WASAPI/PortAudio 初始化，耗时可达上百毫秒；
+# `/api/devices` 在页面加载与控制栏刷新时会被重复调用，因此加一个很短的 TTL。
+# 热插拔由 AudioCapture 的设备事件主动失效（见 _emit_device_event）。
+_DEVICE_CACHE_TTL_SECONDS = 2.0
+_device_cache: Optional[tuple[float, list[dict], dict]] = None
+_device_cache_lock = threading.Lock()
+
+
+def invalidate_device_cache() -> None:
+    global _device_cache
+    with _device_cache_lock:
+        _device_cache = None
+
+
+def list_devices_with_platform(force: bool = False) -> tuple[list[dict], dict]:
+    """返回 (devices, platform_info)，短 TTL 内复用同一份枚举结果。
+
+    冷路径只调用一次 AudioCapture.list_devices()，并把结果传给
+    get_platform_info()，避免平台信息内部重复枚举。返回浅拷贝，
+    防止调用方修改缓存内容。
+    """
+    global _device_cache
+    with _device_cache_lock:
+        if not force and _device_cache is not None:
+            cached_at, devices, platform_info = _device_cache
+            if time.monotonic() - cached_at < _DEVICE_CACHE_TTL_SECONDS:
+                return (
+                    [dict(device) for device in devices],
+                    dict(platform_info),
+                )
+        devices = AudioCapture.list_devices()
+        platform_info = AudioCapture.get_platform_info(devices)
+        _device_cache = (
+            time.monotonic(),
+            [dict(device) for device in devices],
+            dict(platform_info),
+        )
+        return devices, platform_info
+
+
+# ---------------------------------------------------------------------------
 # VADBuffer
 # ---------------------------------------------------------------------------
+
 
 class VADBuffer:
     """Voice Activity Detection: accumulate speech, trigger after silence."""

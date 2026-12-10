@@ -73,6 +73,7 @@ const { bootstrapGate, setRevealTarget } = require('./singleInstance');
 const { createUpdateController } = require('./updater-ipc');
 const { createNotifyTracker } = require('./updater-notify');
 const { cleanupUpdateArtifacts, resolveSdkCacheDir } = require('./update-cleanup');
+const { WEB_CACHE_STAMP, computeBuildFingerprint, shouldClearWebCache, recordWebCacheStamp } = require('./web-cache');
 const { createOverlayCommandSender, createOverlayPassthroughController } = require('./overlayInput');
 const { createShortcutRegistry } = require('./shortcutRegistry');
 
@@ -124,6 +125,8 @@ let _overlayDragging = false;
 let _blurTimer = null;
 let overlayAutoResizeUntil = 0;
 let overlayPositionSaveTimer = null;
+let overlayPrewarmTimer = null;
+let updateCleanupTimer = null;
 let overlayToggleBlockedUntil = 0;
 let lastOverlayState = {
   initialized: false,
@@ -649,15 +652,27 @@ function createWindow() {
     openRevealGate();
   }, 15000);
 
-  // 每次启动清除缓存，确保加载到最新的前端构建（避免设置里识别引擎等不更新）
-  mainWindow.webContents.session.clearCache().then(() => {
-    mainWindow.loadURL(SERVER_URL);
-  });
+  // 仅当版本或前端构建指纹变化时清缓存：每次启动都清会丢掉
+  // V8 code cache 与 HTTP 缓存，明显拖慢首屏。
+  const cacheStatePath = path.join(app.getPath('userData'), WEB_CACHE_STAMP);
+  const cacheFingerprint = computeBuildFingerprint(RUNTIME_PATHS.frontendDist);
+  const loadMainWindow = () => mainWindow.loadURL(SERVER_URL);
+  if (shouldClearWebCache({ version: app.getVersion(), fingerprint: cacheFingerprint, statePath: cacheStatePath })) {
+    mainWindow.webContents.session.clearCache()
+      .then(() => recordWebCacheStamp({ version: app.getVersion(), fingerprint: cacheFingerprint, statePath: cacheStatePath }))
+      .catch(() => {})
+      .then(loadMainWindow);
+  } else {
+    loadMainWindow();
+  }
 
   mainWindow.webContents.on('did-finish-load', () => {
     const t = JSON.stringify(APP_DISPLAY_NAME);
     mainWindow.webContents.executeJavaScript(`document.title = ${t}`).catch(() => {});
     mainWindow.setTitle(APP_DISPLAY_NAME);
+    // 首屏之后再预热悬浮窗、清理更新残留，避免和主窗加载抢资源。
+    scheduleOverlayPrewarm();
+    scheduleUpdateCleanup();
   });
 
   const openRevealGate = () => {
@@ -701,6 +716,46 @@ function createWindow() {
     // 显式走完整退出链（before-quit -> graceful stop -> quit），避免无窗口僵尸进程
     app.quit();
   });
+}
+
+function scheduleOverlayPrewarm() {
+  if (overlayPrewarmTimer) return;
+  overlayPrewarmTimer = setTimeout(() => {
+    overlayPrewarmTimer = null;
+    if (overlayWindow && !overlayWindow.isDestroyed()) return;
+    try {
+      createOverlayWindow();
+    } catch (error) {
+      console.warn('overlay preheat failed:', error?.message || error);
+    }
+  }, 1500);
+}
+
+function scheduleUpdateCleanup() {
+  if (!app.isPackaged || updateCleanupTimer) return;
+  updateCleanupTimer = setTimeout(() => {
+    updateCleanupTimer = null;
+    try {
+      const sdkCacheDir = resolveSdkCacheDir({
+        resourcesPath: process.resourcesPath,
+        appName: app.getName(),
+        localAppData: process.env.LOCALAPPDATA,
+      });
+      cleanupUpdateArtifacts({
+        downloadsDir: path.join(app.getPath('userData'), 'updates'),
+        sdkCacheDir,
+        currentVersion: app.getVersion(),
+      })
+        .then((result) => {
+          if (result.removed.length > 0) {
+            console.log(`update cleanup removed ${result.removed.length} stale file(s)`);
+          }
+        })
+        .catch(() => {});
+    } catch {
+      /* 清理失败绝不影响启动 */
+    }
+  }, 5000);
 }
 
 function createOverlayWindow() {
@@ -1719,31 +1774,6 @@ app.whenReady().then(async () => {
   createTray();
   registerShortcuts();
 
-  if (app.isPackaged) {
-    setImmediate(() => {
-      try {
-        const sdkCacheDir = resolveSdkCacheDir({
-          resourcesPath: process.resourcesPath,
-          appName: app.getName(),
-          localAppData: process.env.LOCALAPPDATA,
-        });
-        cleanupUpdateArtifacts({
-          downloadsDir: path.join(app.getPath('userData'), 'updates'),
-          sdkCacheDir,
-          currentVersion: app.getVersion(),
-        })
-          .then((result) => {
-            if (result.removed.length > 0) {
-              console.log(`update cleanup removed ${result.removed.length} stale file(s)`);
-            }
-          })
-          .catch(() => {});
-      } catch {
-        /* 清理失败绝不影响启动 */
-      }
-    });
-  }
-
   // 显示器热插拔（拔外接屏 / 投影切换 / 分辨率变化）后，落在已消失显示器上的
   // 窗口会变成点不到的幽灵窗口，这里统一做恢复。
   registerDisplayRecovery({
@@ -1771,15 +1801,6 @@ app.whenReady().then(async () => {
       // 更新检查、通知记录失败都不能阻断应用启动。
     }
   }, 5000);
-
-  setImmediate(() => {
-    if (overlayWindow && !overlayWindow.isDestroyed()) return;
-    try {
-      createOverlayWindow();
-    } catch (error) {
-      console.warn('overlay preheat failed:', error?.message || error);
-    }
-  });
 });
 
 app.on('window-all-closed', () => {
@@ -1796,6 +1817,14 @@ app.on('will-quit', () => {
   if (overlayPositionSaveTimer) {
     clearTimeout(overlayPositionSaveTimer);
     overlayPositionSaveTimer = null;
+  }
+  if (overlayPrewarmTimer) {
+    clearTimeout(overlayPrewarmTimer);
+    overlayPrewarmTimer = null;
+  }
+  if (updateCleanupTimer) {
+    clearTimeout(updateCleanupTimer);
+    updateCleanupTimer = null;
   }
   if (overlayWindow && !overlayWindow.isDestroyed()) {
     overlayWindow.destroy();

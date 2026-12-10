@@ -17,7 +17,7 @@ from core.config import (
 )
 from core.env import env_int
 from core.net_info import resolve_lan_ip
-from services.audio import AudioCapture
+from services.audio import list_devices_with_platform
 from services.stt import get_stt_engine
 from services.stt.engines import STTEngine
 from services.stt.model_files import bundled_model_sizes, whisper_model_states
@@ -528,10 +528,12 @@ async def api_options():
 
 
 @router.get("/devices")
-async def api_devices():
+async def api_devices(refresh: bool = False):
     try:
-        devices = AudioCapture.list_devices()
-        platform_info = AudioCapture.get_platform_info()
+        # 设备枚举会触碰声卡，不能阻塞事件循环；短 TTL 缓存避免重复枚举。
+        devices, platform_info = await run_in_threadpool(
+            list_devices_with_platform, refresh
+        )
         return {"devices": devices, "platform": platform_info}
     except Exception as e:
         return {"devices": [], "platform": {"platform": "unknown", "needs_virtual_device": False, "instructions": "", "error": str(e)}}

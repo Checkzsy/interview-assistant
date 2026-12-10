@@ -1,6 +1,7 @@
 import asyncio
 import json
 import time
+from collections import deque
 from typing import Optional
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, status
@@ -24,15 +25,91 @@ _broadcast_drop_count = 0
 # 心跳/超时配置（秒）。25s 间隔可穿透多数代理 60s 空闲断连阈值。
 HEARTBEAT_INTERVAL = 25
 HEARTBEAT_TIMEOUT = 60
-# 单条 send 的硬超时，避免某个客户端把整个并行 gather 拖慢过久。
+# 单条 send 的硬超时：只阻塞该客户端自己的 sender 任务，不再拖慢其他客户端。
 SEND_TIMEOUT = 5.0
+# 每客户端出站队列上限。慢客户端丢普通事件，终端 answer 事件有保留策略。
+CLIENT_QUEUE_MAX = 512
+# v2 断线重放窗口。超出窗口时以 resync + snapshot 代替补发。
+REPLAY_MAX = 512
+# 终端 answer 事件：队列满时必须挤掉普通事件而不是被丢弃。
+_TERMINAL_EVENT_TYPES = frozenset({"answer_done", "answer_error", "answer_cancelled"})
+
+# v2 全局单调序号与重放缓冲。只在 dispatcher 单任务内推进，避免并发分配。
+_global_seq = 0
+_replay_buffer: deque[dict] = deque(maxlen=REPLAY_MAX)
+
+
+class _OutboundQueue:
+    """Bounded FIFO queue that preferentially retains terminal answer events."""
+
+    def __init__(self, maxsize: int = CLIENT_QUEUE_MAX):
+        self.maxsize = maxsize
+        self._items: deque[tuple[dict, bool]] = deque()
+        self._ready = asyncio.Event()
+
+    def put_nowait(self, data: dict, *, critical: bool = False) -> bool:
+        if len(self._items) < self.maxsize:
+            self._items.append((data, critical))
+            self._ready.set()
+            return True
+        if not critical:
+            return False
+        ordinary_index = next(
+            (index for index, (_, item_critical) in enumerate(self._items) if not item_critical),
+            None,
+        )
+        if ordinary_index is None:
+            self._items.popleft()
+        else:
+            del self._items[ordinary_index]
+        self._items.append((data, critical))
+        self._ready.set()
+        return True
+
+    async def get(self) -> dict:
+        while True:
+            if self._items:
+                data, _ = self._items.popleft()
+                if not self._items:
+                    self._ready.clear()
+                return data
+            await self._ready.wait()
+
+
+class _ClientState:
+    def __init__(self, ws: WebSocket, protocol_v2: bool = False):
+        self.ws = ws
+        self.protocol_v2 = protocol_v2
+        self.acked_seq = 0
+        self.dropped = 0
+        self.queue = _OutboundQueue(CLIENT_QUEUE_MAX)
+        self.sender_task: Optional[asyncio.Task] = None
+
+
+def _is_terminal_event(data: dict) -> bool:
+    return data.get("type") in _TERMINAL_EVENT_TYPES
+
+
+def _parse_seq(value) -> Optional[int]:
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        seq = int(value)
+    except (TypeError, ValueError):
+        return None
+    return seq if seq >= 0 else None
+
+
+_client_states: dict[WebSocket, _ClientState] = {}
 
 
 def init_broadcast(loop: asyncio.AbstractEventLoop, queue: asyncio.Queue):
-    global _loop, _msg_queue, _broadcast_drop_count
+    global _loop, _msg_queue, _broadcast_drop_count, _global_seq
     _loop = loop
     _msg_queue = queue
     _broadcast_drop_count = 0
+    _global_seq = 0
+    _replay_buffer.clear()
 
 
 async def _safe_send(ws: WebSocket, data: dict) -> bool:
@@ -46,6 +123,112 @@ async def _safe_send(ws: WebSocket, data: dict) -> bool:
         return False
 
 
+async def _sender_loop(state: _ClientState):
+    try:
+        while True:
+            data = await state.queue.get()
+            if not await _safe_send(state.ws, data):
+                await _close_client(state.ws, code=status.WS_1011_INTERNAL_ERROR)
+                return
+    except asyncio.CancelledError:
+        raise
+
+
+def _start_sender(state: _ClientState):
+    state.sender_task = asyncio.create_task(_sender_loop(state))
+
+
+async def _register_client(ws: WebSocket, *, protocol_v2: bool = False, start_sender: bool = True) -> _ClientState:
+    state = _ClientState(ws, protocol_v2=protocol_v2)
+    _client_states[ws] = state
+    ws_clients.add(ws)
+    if start_sender:
+        _start_sender(state)
+    _log.info("WS connect clients=%d v2=%s", len(ws_clients), protocol_v2)
+    return state
+
+
+async def _unregister_client(ws: WebSocket):
+    state = _client_states.pop(ws, None)
+    ws_clients.discard(ws)
+    if state is None or state.sender_task is None:
+        return
+    if state.sender_task is asyncio.current_task():
+        return
+    state.sender_task.cancel()
+    try:
+        await state.sender_task
+    except asyncio.CancelledError:
+        pass
+    except Exception:
+        pass
+
+
+async def _close_client(ws: WebSocket, *, code: int, reason: Optional[str] = None):
+    state = _client_states.pop(ws, None)
+    ws_clients.discard(ws)
+    if state is not None and state.sender_task is not None and state.sender_task is not asyncio.current_task():
+        state.sender_task.cancel()
+        try:
+            await state.sender_task
+        except asyncio.CancelledError:
+            pass
+        except Exception:
+            pass
+    try:
+        if reason is None:
+            await asyncio.wait_for(ws.close(code=code), timeout=SEND_TIMEOUT)
+        else:
+            await asyncio.wait_for(ws.close(code=code, reason=reason), timeout=SEND_TIMEOUT)
+    except Exception:
+        pass
+
+
+async def shutdown_clients():
+    """Close all active clients and cancel their sender tasks during app shutdown."""
+    for ws in list(_client_states):
+        await _close_client(ws, code=status.WS_1001_GOING_AWAY)
+
+
+def _next_seq_event(data: dict) -> dict:
+    global _global_seq
+    _global_seq += 1
+    event = dict(data)
+    event["seq"] = _global_seq
+    _replay_buffer.append(event)
+    return event
+
+
+def _replay_after(last_seq: int) -> tuple[str, list[dict]]:
+    """Return ("none"|"replay"|"resync", events) for a reconnecting v2 client."""
+    if last_seq > _global_seq:
+        # 客户端序号领先只可能来自服务端重启（seq 归 1）；补发无法覆盖，必须快照重建。
+        return "resync", []
+    if last_seq == _global_seq:
+        return "none", []
+    if not _replay_buffer:
+        return "resync", []
+    earliest = _replay_buffer[0].get("seq", _global_seq + 1)
+    if last_seq + 1 < earliest:
+        return "resync", []
+    return "replay", [dict(event) for event in _replay_buffer if event.get("seq", 0) > last_seq]
+
+
+def _current_init_payload() -> dict:
+    """Assemble the init/resync snapshot synchronously so it matches a seq boundary."""
+    from api.assist import streaming_registry
+    from api.assist.pipeline import get_partial_transcription
+
+    snapshot = snapshot_session()
+    engine = get_stt_engine()
+    snapshot.update(
+        stt_loaded=engine.is_loaded,
+        stt_config_version=stt_config_fingerprint(get_config()),
+        stt_preparation=get_preparation_snapshot(),
+    )
+    return build_init_payload(snapshot, streaming_registry.snapshot(), get_partial_transcription())
+
+
 async def ws_dispatcher():
     if _msg_queue is None:
         return
@@ -53,22 +236,24 @@ async def ws_dispatcher():
     while True:
         try:
             data = await _msg_queue.get()
-            clients = list(ws_clients)
-            if not clients:
-                continue
-            results = await asyncio.gather(
-                *[_safe_send(ws, data) for ws in clients],
-                return_exceptions=False,
-            )
-            dead = [ws for ws, ok in zip(clients, results) if not ok]
-            if dead:
-                for ws in dead:
-                    ws_clients.discard(ws)
-                    try:
-                        await ws.close(code=status.WS_1011_INTERNAL_ERROR)
-                    except Exception:
-                        pass
+            critical = _is_terminal_event(data)
+            seq_event = _next_seq_event(data)
+            for ws in list(ws_clients):
+                state = _client_states.get(ws)
+                if state is None:
+                    continue
+                payload = seq_event if state.protocol_v2 else data
+                if not state.queue.put_nowait(payload, critical=critical):
+                    state.dropped += 1
+                    if state.dropped == 1 or state.dropped % 25 == 0:
+                        _log.warning(
+                            "WS client queue full; dropped=%d type=%s",
+                            state.dropped,
+                            data.get("type"),
+                        )
             _crash_backoff = 1
+        except asyncio.CancelledError:
+            raise
         except Exception as e:
             _log.error("ws_dispatcher crashed (retry in %ds): %s", _crash_backoff, e, exc_info=True)
             await asyncio.sleep(_crash_backoff)
@@ -88,29 +273,22 @@ async def ws_heartbeat():
                 _crash_sleep = 0.0
                 continue
             ping_msg = {"type": "ping", "ts": now}
-            results = await asyncio.gather(
-                *[_safe_send(ws, ping_msg) for ws in clients],
-                return_exceptions=False,
-            )
+            for ws in clients:
+                state = _client_states.get(ws)
+                if state is not None:
+                    state.queue.put_nowait(ping_msg)
             effective_timeout = HEARTBEAT_TIMEOUT + _crash_sleep
             _crash_sleep = 0.0
-            for ws, ok in zip(clients, results):
-                if not ok:
-                    ws_clients.discard(ws)
-                    try:
-                        await ws.close(code=status.WS_1011_INTERNAL_ERROR)
-                    except Exception:
-                        pass
+            for ws in clients:
+                if ws not in ws_clients:
                     continue
                 last = getattr(ws, "_ia_last_pong", None) or getattr(ws, "_ia_connected_at", now)
                 if now - last > effective_timeout:
                     _log.info("WS heartbeat timeout, closing stale client")
-                    ws_clients.discard(ws)
-                    try:
-                        await ws.close(code=status.WS_1001_GOING_AWAY)
-                    except Exception:
-                        pass
+                    await _close_client(ws, code=status.WS_1001_GOING_AWAY)
             _crash_backoff = 1
+        except asyncio.CancelledError:
+            raise
         except Exception as e:
             _log.error("ws_heartbeat crashed (retry in %ds): %s", _crash_backoff, e, exc_info=True)
             _crash_sleep = _crash_backoff
@@ -132,6 +310,13 @@ def _enqueue_broadcast(data: dict):
     try:
         _msg_queue.put_nowait(data)
     except asyncio.QueueFull:
+        if _is_terminal_event(data):
+            try:
+                _msg_queue.get_nowait()
+                _msg_queue.put_nowait(data)
+                return
+            except (asyncio.QueueEmpty, asyncio.QueueFull):
+                pass
         _broadcast_drop_count += 1
         if _broadcast_drop_count == 1 or _broadcast_drop_count % 25 == 0:
             _log.warning(
@@ -185,8 +370,52 @@ def build_init_payload(
     }
 
 
+async def _send_v2_prelude(ws: WebSocket, *, last_seq: Optional[int], snapshot: dict) -> bool:
+    """Send init (new client only), hello_ack, then replay/resync before live events."""
+    boundary = _global_seq
+    frames: list[dict] = []
+    if last_seq is None:
+        frames.append(snapshot)
+    frames.append({"type": "hello_ack", "protocol": 2, "seq": boundary})
+    if last_seq is not None:
+        mode, replay = _replay_after(last_seq)
+        if mode == "replay":
+            frames.extend(replay)
+        elif mode == "resync":
+            frames.append({"type": "resync", "seq": boundary, "snapshot": snapshot})
+    for frame in frames:
+        if not await _safe_send(ws, frame):
+            return False
+    return True
+
+
+async def _handle_hello(ws: WebSocket, state: _ClientState, msg: dict):
+    """Upgrade a legacy connection that negotiates v2 via its first message."""
+    if state.protocol_v2:
+        return
+    state.protocol_v2 = True
+    last_seq = _parse_seq(msg.get("last_seq"))
+    boundary = _global_seq
+    snapshot = _current_init_payload()
+    mode, replay = _replay_after(last_seq) if last_seq is not None else ("none", [])
+    state.queue.put_nowait(
+        {"type": "hello_ack", "protocol": 2, "seq": boundary},
+        critical=True,
+    )
+    if mode == "replay":
+        for event in replay:
+            state.queue.put_nowait(event, critical=_is_terminal_event(event))
+    elif mode == "resync":
+        state.queue.put_nowait(
+            {"type": "resync", "seq": boundary, "snapshot": snapshot},
+            critical=True,
+        )
+
+
 @router.websocket("/ws")
 async def websocket_endpoint(ws: WebSocket):
+    protocol_v2 = ws.query_params.get("protocol") == "2"
+    last_seq = _parse_seq(ws.query_params.get("last_seq"))
     if not _ws_authorized(ws):
         await ws.close(code=status.WS_1008_POLICY_VIOLATION)
         return
@@ -194,37 +423,45 @@ async def websocket_endpoint(ws: WebSocket):
     now = time.monotonic()
     ws._ia_connected_at = now  # type: ignore[attr-defined]
     ws._ia_last_pong = now  # type: ignore[attr-defined]
-    ws_clients.add(ws)
-    _log.info("WS connect clients=%d", len(ws_clients))
     try:
-        from api.assist import streaming_registry
-        from api.assist.pipeline import get_partial_transcription
+        snapshot = _current_init_payload()
+        if protocol_v2:
+            # Register before the prelude so live events queue up behind replay.
+            state = await _register_client(ws, protocol_v2=True, start_sender=False)
+            if not await _send_v2_prelude(ws, last_seq=last_seq, snapshot=snapshot):
+                await _close_client(ws, code=status.WS_1011_INTERNAL_ERROR)
+                return
+            _start_sender(state)
+        else:
+            if not await _safe_send(ws, snapshot):
+                await _close_client(ws, code=status.WS_1011_INTERNAL_ERROR)
+                return
+            state = await _register_client(ws)
 
-        snapshot = snapshot_session()
-        engine = get_stt_engine()
-        snapshot.update(
-            stt_loaded=engine.is_loaded,
-            stt_config_version=stt_config_fingerprint(get_config()),
-            stt_preparation=get_preparation_snapshot(),
-        )
-        await ws.send_json(build_init_payload(
-            snapshot, streaming_registry.snapshot(), get_partial_transcription(),
-        ))
         while True:
             data = await ws.receive_text()
             try:
                 msg = json.loads(data)
             except (json.JSONDecodeError, TypeError):
                 continue
-            if isinstance(msg, dict):
-                mtype = msg.get("type")
-                if mtype == "ping":
-                    ws._ia_last_pong = time.monotonic()  # type: ignore[attr-defined]
-                    await ws.send_json({"type": "pong"})
-                elif mtype == "pong":
-                    ws._ia_last_pong = time.monotonic()  # type: ignore[attr-defined]
+            if not isinstance(msg, dict):
+                continue
+            mtype = msg.get("type")
+            if mtype == "ping":
+                ws._ia_last_pong = time.monotonic()  # type: ignore[attr-defined]
+                state.queue.put_nowait({"type": "pong"})
+            elif mtype == "pong":
+                ws._ia_last_pong = time.monotonic()  # type: ignore[attr-defined]
+            elif mtype == "hello":
+                if msg.get("protocol") == 2:
+                    await _handle_hello(ws, state, msg)
+            elif mtype == "ack":
+                seq = _parse_seq(msg.get("seq"))
+                if seq is not None and state.protocol_v2:
+                    state.acked_seq = max(state.acked_seq, seq)
+                    _log.debug("WS ack seq=%d client=%s", state.acked_seq, id(ws))
     except WebSocketDisconnect:
         pass
     finally:
-        ws_clients.discard(ws)
+        await _unregister_client(ws)
         _log.info("WS disconnect clients=%d", len(ws_clients))

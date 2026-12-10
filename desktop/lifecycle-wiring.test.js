@@ -171,3 +171,54 @@ test('set-lan-access preserves in-memory state and reports saved=false when pers
   assert.strictEqual(JSON.stringify(succeeded), JSON.stringify({ enabled: false, restartRequired: true, saved: true }));
   assert.strictEqual(JSON.stringify(handlers.get('get-lan-access')()), JSON.stringify({ enabled: false }));
 });
+
+test('web cache is cleared only when version or build fingerprint changes', () => {
+  const os = require('node:os');
+  const { computeBuildFingerprint, shouldClearWebCache, recordWebCacheStamp } = require('./web-cache');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ia-web-cache-'));
+  const statePath = path.join(dir, 'web-cache.json');
+  const dist = path.join(dir, 'dist');
+  fs.mkdirSync(dist);
+  fs.writeFileSync(path.join(dist, 'index.html'), '<html>v1</html>');
+  const fingerprint = computeBuildFingerprint(dist);
+  assert.ok(fingerprint, '构建指纹必须可计算');
+  assert.strictEqual(computeBuildFingerprint(path.join(dir, 'missing')), null, '缺 dist 时返回 null 触发清理');
+
+  assert.strictEqual(shouldClearWebCache({ version: '1.0.0', fingerprint, statePath }), true, '首次启动必须清理一次');
+  assert.strictEqual(recordWebCacheStamp({ version: '1.0.0', fingerprint, statePath }), true);
+  assert.strictEqual(shouldClearWebCache({ version: '1.0.0', fingerprint, statePath }), false, '同版本同指纹不清理');
+  assert.strictEqual(shouldClearWebCache({ version: '1.0.1', fingerprint, statePath }), true, '版本变化必须清理');
+
+  fs.writeFileSync(path.join(dist, 'index.html'), '<html>version-2</html>');
+  const changed = computeBuildFingerprint(dist);
+  assert.notStrictEqual(changed, fingerprint, '构建内容变化后指纹必须变化');
+  assert.strictEqual(shouldClearWebCache({ version: '1.0.0', fingerprint: changed, statePath }), true, '指纹变化必须清理');
+
+  fs.writeFileSync(statePath, '{not json');
+  assert.strictEqual(shouldClearWebCache({ version: '1.0.0', fingerprint: changed, statePath }), true, '损坏的戳记按需清理');
+});
+
+test('web cache clear is gated and main window always loads', () => {
+  const code = stripComments(MAIN_SOURCE);
+  assert.match(code, /if \(shouldClearWebCache\(\{ version: app\.getVersion\(\), fingerprint: cacheFingerprint, statePath: cacheStatePath \}\)\)/);
+  assert.match(code, /recordWebCacheStamp\(/);
+  assert.strictEqual((code.match(/\.clearCache\(\)/g) || []).length, 1, 'clearCache 只允许出现在指纹判定分支里');
+  assert.match(code, /\} else \{\s*loadMainWindow\(\);\s*\}/, '不清理时也必须加载窗口');
+});
+
+test('overlay prewarm and update cleanup are deferred until after first paint', () => {
+  const code = stripComments(MAIN_SOURCE);
+  assert.ok(!code.includes('setImmediate('), '启动路径不得用 setImmediate 立即预热/清理');
+  const loadStart = code.indexOf("mainWindow.webContents.on('did-finish-load'");
+  const loadEnd = code.indexOf('const openRevealGate', loadStart);
+  assert.ok(loadStart !== -1 && loadEnd > loadStart, '必须存在主窗 did-finish-load 处理器');
+  const handler = code.slice(loadStart, loadEnd);
+  assert.match(handler, /scheduleOverlayPrewarm\(\)/, '悬浮窗预热必须在首屏之后调度');
+  assert.match(handler, /scheduleUpdateCleanup\(\)/, '更新清理必须在首屏之后调度');
+  assert.match(code, /function scheduleOverlayPrewarm\(\)[\s\S]*?setTimeout\(/);
+  assert.match(code, /function scheduleUpdateCleanup\(\)[\s\S]*?if \(!app\.isPackaged \|\| updateCleanupTimer\) return;/);
+
+  // 按需创建路径仍然存在（托盘/快捷键/恢复不应依赖预热是否完成）。
+  const onDemand = code.match(/createOverlayWindow\(\);/g) || [];
+  assert.ok(onDemand.length >= 2, '除预热外必须保留按需创建入口');
+});

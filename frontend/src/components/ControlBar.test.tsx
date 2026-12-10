@@ -1,3 +1,4 @@
+import { Profiler } from 'react'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import ControlBar from './ControlBar'
@@ -155,6 +156,44 @@ describe('ControlBar', () => {
       interviewOverlayFocusHeightPct: 90,
       interviewOverlayMaxLines: 0,
     })
+  })
+
+  it('does not rerender when a streaming answer flushes buffered chunks', () => {
+    vi.useFakeTimers()
+    try {
+      let commits = 0
+      render(
+        <Profiler
+          id="control-bar"
+          onRender={(_id, phase) => {
+            if (phase === 'update') commits += 1
+          }}
+        >
+          <ControlBar />
+        </Profiler>,
+      )
+      const afterMount = commits
+
+      act(() => {
+        useInterviewStore.getState().startAnswer('qa-stream', '什么是闭包？')
+      })
+      expect(screen.getByLabelText('取消正在生成的回答')).toBeInTheDocument()
+      const afterStreamStart = commits
+      expect(afterStreamStart).toBeGreaterThan(afterMount)
+
+      act(() => {
+        useInterviewStore.getState().appendAnswerChunk('qa-stream', '闭包是')
+      })
+      act(() => {
+        vi.advanceTimersByTime(60)
+      })
+
+      expect(useInterviewStore.getState().qaPairs[0]?.answer).toBe('闭包是')
+      expect(commits).toBe(afterStreamStart)
+    } finally {
+      vi.clearAllTimers()
+      vi.useRealTimers()
+    }
   })
 
   it('blocks pasted screenshots when no enabled model supports vision', async () => {

@@ -290,6 +290,7 @@ def recover_session(
 
 
 def main() -> None:
+    review.init_db()
     backend_dir = Path(__file__).resolve().parent.parent
     default_log = backend_dir.parent / "log" / "interview.log"
     parser = argparse.ArgumentParser(description="Recover review turns from interview.log")
