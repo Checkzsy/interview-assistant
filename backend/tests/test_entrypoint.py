@@ -69,8 +69,8 @@ def test_audio_probe_flag_reports_soundcard_import(monkeypatch, capsys):
 
     import entrypoint
 
-    fake = types.SimpleNamespace(all_speakers=lambda: [object()] * 9)
-    monkeypatch.setitem(sys.modules, "soundcard", fake)
+    monkeypatch.setitem(sys.modules, "soundcard", types.SimpleNamespace())
+    monkeypatch.setattr(entrypoint, "_probe_speaker_count", lambda: 9)
     monkeypatch.setattr(sys, "argv", ["backend.exe", "--audio-probe"])
 
     with pytest.raises(SystemExit) as excinfo:
@@ -79,6 +79,27 @@ def test_audio_probe_flag_reports_soundcard_import(monkeypatch, capsys):
     assert excinfo.value.code == 0
     out = capsys.readouterr().out
     assert "IA_AUDIO_PROBE_OK speakers=9" in out
+
+
+def test_audio_probe_flag_rejects_uninitialized_com(monkeypatch, capsys):
+    import types
+
+    import entrypoint
+
+    monkeypatch.setitem(sys.modules, "soundcard", types.SimpleNamespace())
+
+    def boom() -> int:
+        raise RuntimeError("Error 0x800401f0")
+
+    monkeypatch.setattr(entrypoint, "_probe_speaker_count", boom)
+    monkeypatch.setattr(sys, "argv", ["backend.exe", "--audio-probe"])
+
+    with pytest.raises(SystemExit) as excinfo:
+        entrypoint.main()
+
+    assert excinfo.value.code == 1
+    out = capsys.readouterr().out
+    assert "IA_AUDIO_PROBE_FAIL com-not-initialized" in out
 
 
 def test_audio_probe_flag_fails_loudly_when_soundcard_is_missing(monkeypatch, capsys):
