@@ -1,6 +1,6 @@
 {
   "name": "interview-assistant-desktop",
-  "version": "1.4.19",
+  "version": "1.4.20",
   "description": "Peanuts DS - 智能面试学习辅助助手（Electron 桌面端）",
   "appDisplayName": "Peanuts DS",
   "main": "bootstrap.js",
@@ -10,7 +10,7 @@
     "dist:dir": "npm run build:backend && electron-builder --win --x64 --dir --publish never",
     "bundle:whisper": "python \"%CD%\\..\\backend\\scripts\\bundle_whisper_base.py\" stage --dest \"%CD%\\..\\backend\\assets\\whisper-base\"",
     "verify:whisper": "python \"%CD%\\..\\backend\\scripts\\bundle_whisper_base.py\" verify-packaged --name backend --root build",
-    "build:backend": "npm run bundle:whisper && python -m PyInstaller --noconfirm --clean --name backend --paths \"%CD%\\..\\backend\" --add-data \"%CD%\\..\\backend\\assets;assets\" --hidden-import services.capture._screen_capture_worker --hidden-import mss --hidden-import mss.tools --hidden-import services.gesture.service --hidden-import services.gesture.mouse_watch --hidden-import services.gesture.detector --collect-all faster_whisper --collect-submodules faster_whisper --collect-all soundcard --collect-all comtypes \"%CD%\\..\\backend\\entrypoint.py\" --exclude-module torch --exclude-module tensorflow --exclude-module pandas --exclude-module scipy --exclude-module matplotlib --exclude-module IPython --exclude-module jedi --exclude-module parso --exclude-module notebook --exclude-module jupyter --exclude-module jupyterlab --exclude-module tkinter --exclude-module PyQt5 --exclude-module PySide2 --exclude-module pytest --exclude-module PyInstaller --exclude-module black --exclude-module flake8 --exclude-module ruff --distpath build --workpath build/pyinstaller --specpath build && npm run verify:whisper"
+    "build:backend": "npm run bundle:whisper && python -m PyInstaller --noconfirm --clean --name backend --paths \"%CD%\\..\\backend\" --add-data \"%CD%\\..\\backend\\assets;assets\" --hidden-import services.capture._screen_capture_worker --hidden-import mss --hidden-import mss.tools --hidden-import services.gesture.service --hidden-import services.gesture.mouse_watch --hidden-import services.gesture.detector --collect-all faster_whisper --collect-submodules faster_whisper --collect-all soundcard --collect-all comtypes --hidden-import cffi --hidden-import pycparser \"%CD%\\..\\backend\\entrypoint.py\" --exclude-module torch --exclude-module tensorflow --exclude-module pandas --exclude-module scipy --exclude-module matplotlib --exclude-module IPython --exclude-module jedi --exclude-module parso --exclude-module notebook --exclude-module jupyter --exclude-module jupyterlab --exclude-module tkinter --exclude-module PyQt5 --exclude-module PySide2 --exclude-module pytest --exclude-module PyInstaller --exclude-module black --exclude-module flake8 --exclude-module ruff --distpath build --workpath build/pyinstaller --specpath build && npm run verify:whisper"
   },
   "devDependencies": {
     "electron": "^41.3.0",

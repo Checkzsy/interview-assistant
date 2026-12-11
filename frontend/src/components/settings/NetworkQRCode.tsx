@@ -24,7 +24,7 @@ function LanToggle({
       aria-label="手机访问"
       disabled={disabled}
       onClick={onChange}
-      className={`relative flex-shrink-0 w-8 h-4.5 rounded-full transition-colors ${
+      className={`relative flex-shrink-0 w-8 h-[18px] rounded-full transition-colors ${
         checked ? 'bg-accent-green' : 'bg-bg-hover'
       } disabled:cursor-wait disabled:opacity-60`}
     >

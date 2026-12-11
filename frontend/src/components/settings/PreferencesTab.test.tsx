@@ -264,6 +264,8 @@ describe('PreferencesTab', () => {
 
     const toggle = screen.getByRole('switch', { name: '屏幕共享隐身' })
     expect(toggle.getAttribute('aria-checked')).toBe('true')
+    expect(toggle.className).toContain('h-[18px]')
+    expect(toggle.className).not.toContain('h-4.5')
 
     fireEvent.click(toggle)
 
@@ -312,5 +314,22 @@ describe('PreferencesTab', () => {
     fireEvent.click(toggle)
 
     expect(useUiPrefsStore.getState().gestureRectEnabled).toBe(true)
+  })
+
+  it('renders enabled switch tracks with a height Tailwind actually generates', () => {
+    ;(window as unknown as { electronAPI: unknown }).electronAPI = {
+      setClipboardWatch: vi.fn(() => Promise.resolve({ ok: true })),
+      setGestureRectEnabled: vi.fn(() => Promise.resolve({ ok: true })),
+    }
+    useUiPrefsStore.setState({ clipboardAskEnabled: true, gestureRectEnabled: true })
+
+    render(<PreferencesTab />)
+    for (const name of ['监听剪切板', '两次三击框选提问']) {
+      const toggle = screen.getByRole('switch', { name })
+      expect(toggle).toHaveAttribute('aria-checked', 'true')
+      expect(toggle.className).toContain('h-[18px]')
+      expect(toggle.className).not.toContain('h-4.5')
+      expect(toggle.className).toContain('bg-accent-green')
+    }
   })
 })

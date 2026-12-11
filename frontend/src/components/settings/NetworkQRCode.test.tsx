@@ -116,6 +116,7 @@ describe('NetworkQRCode', () => {
 
     const toggle = await screen.findByRole('switch', { name: '手机访问' })
     expect(toggle).toHaveAttribute('aria-checked', 'false')
+    expect(toggle.className).toContain('h-[18px]')
     fireEvent.click(toggle)
 
     await waitFor(() => {

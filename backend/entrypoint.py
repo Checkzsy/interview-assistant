@@ -5,9 +5,28 @@ import os
 import sys
 
 CAPTURE_WORKER_FLAG = "--screen-capture-worker"
+AUDIO_PROBE_FLAG = "--audio-probe"
+
+
+def _audio_probe() -> int:
+    # 打包门禁用：确认冻结包里 soundcard 及其 cffi 依赖能被导入。
+    # 缺 cffi 时 Windows 回环（对方声）设备会静默消失，下拉框只剩麦克风输入。
+    try:
+        import soundcard
+    except Exception as exc:
+        print(f"IA_AUDIO_PROBE_FAIL {type(exc).__name__}: {exc}", flush=True)
+        return 1
+    try:
+        detail = f"speakers={len(soundcard.all_speakers())}"
+    except Exception as exc:
+        detail = f"speakers=error:{type(exc).__name__}"
+    print(f"IA_AUDIO_PROBE_OK {detail}", flush=True)
+    return 0
 
 
 def main() -> None:
+    if len(sys.argv) > 1 and sys.argv[1] == AUDIO_PROBE_FLAG:
+        raise SystemExit(_audio_probe())
     if len(sys.argv) > 1 and sys.argv[1] == CAPTURE_WORKER_FLAG:
         # 打包后的截屏子进程：同一 backend.exe 复用 worker 逻辑，不启动服务
         from services.capture._screen_capture_worker import main as capture_worker_main

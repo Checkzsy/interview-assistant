@@ -3,6 +3,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import pytest
+
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
@@ -60,3 +62,44 @@ def test_entrypoint_honours_access_log_switch(monkeypatch):
     entrypoint.main()
 
     assert captured["access_log"] is False
+
+
+def test_audio_probe_flag_reports_soundcard_import(monkeypatch, capsys):
+    import types
+
+    import entrypoint
+
+    fake = types.SimpleNamespace(all_speakers=lambda: [object()] * 9)
+    monkeypatch.setitem(sys.modules, "soundcard", fake)
+    monkeypatch.setattr(sys, "argv", ["backend.exe", "--audio-probe"])
+
+    with pytest.raises(SystemExit) as excinfo:
+        entrypoint.main()
+
+    assert excinfo.value.code == 0
+    out = capsys.readouterr().out
+    assert "IA_AUDIO_PROBE_OK speakers=9" in out
+
+
+def test_audio_probe_flag_fails_loudly_when_soundcard_is_missing(monkeypatch, capsys):
+    import builtins
+
+    import entrypoint
+
+    real_import = builtins.__import__
+
+    def fake_import(name, *args, **kwargs):
+        if name == "soundcard":
+            raise ImportError("cffi missing in frozen bundle")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+    monkeypatch.setattr(sys, "argv", ["backend.exe", "--audio-probe"])
+
+    with pytest.raises(SystemExit) as excinfo:
+        entrypoint.main()
+
+    assert excinfo.value.code == 1
+    out = capsys.readouterr().out
+    assert "IA_AUDIO_PROBE_FAIL" in out
+    assert "ImportError" in out

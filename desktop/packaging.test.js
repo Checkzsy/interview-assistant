@@ -114,8 +114,21 @@ test('both dist entry points cannot skip the model staging step', () => {
   assert.ok(build.includes('npm run verify:whisper'))
 })
 
-test('every first-party module transitively required by the entry points ships', () => {
-  // Walking the real require graph stops the failure mode where a new helper
+test('frozen backend bundles the cffi runtime that soundcard imports', () => {
+  // soundcard reaches Windows loopback (system audio) through cffi. PyInstaller
+  // picked up _cffi_backend but not the cffi/pycparser modules, so the packaged
+  // app silently lost every loopback device and only listed microphones.
+  const pkg = require('./package.json')
+  const script = pkg.scripts['build:backend']
+  for (const mod of ['cffi', 'pycparser']) {
+    assert.ok(
+      script.includes(`--hidden-import ${mod}`) || script.includes(`--collect-all ${mod}`),
+      `build:backend must bundle ${mod}; without it soundcard cannot import in the frozen app`
+    )
+  }
+})
+
+test('every first-party module transitively required by the entry points ships', () => {  // Walking the real require graph stops the failure mode where a new helper
   // (e.g. update-transport.js) is required by main.js but never packaged, so the
   // app only breaks in a built installer.
   const pkg = require('./package.json')
