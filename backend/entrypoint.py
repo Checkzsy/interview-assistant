@@ -8,19 +8,37 @@ CAPTURE_WORKER_FLAG = "--screen-capture-worker"
 AUDIO_PROBE_FLAG = "--audio-probe"
 
 
+def _probe_speaker_count() -> int:
+    """在工作线程里枚举扬声器，复刻 HTTP 线程池的真实调用路径。"""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from services import audio as audio_mod
+
+    def _enumerate() -> int:
+        return len(audio_mod._sc.all_speakers())
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        return pool.submit(_enumerate).result(timeout=30)
+
+
 def _audio_probe() -> int:
-    # 打包门禁用：确认冻结包里 soundcard 及其 cffi 依赖能被导入。
-    # 缺 cffi 时 Windows 回环（对方声）设备会静默消失，下拉框只剩麦克风输入。
+    # 打包门禁用：确认冻结包里 soundcard 及其 cffi 依赖能被导入，并且工作线程
+    # 枚举扬声器不会撞上 CO_E_NOTINITIALIZED（0x800401f0）。
+    # 缺 cffi 时 Windows 回环（对方声）设备会静默消失，下拉框只剩物理输入。
     try:
-        import soundcard
+        import soundcard  # noqa: F401
     except Exception as exc:
         print(f"IA_AUDIO_PROBE_FAIL {type(exc).__name__}: {exc}", flush=True)
         return 1
     try:
-        detail = f"speakers={len(soundcard.all_speakers())}"
+        speakers = _probe_speaker_count()
     except Exception as exc:
-        detail = f"speakers=error:{type(exc).__name__}"
-    print(f"IA_AUDIO_PROBE_OK {detail}", flush=True)
+        text = str(exc)
+        if "800401f0" in text.lower():
+            print(f"IA_AUDIO_PROBE_FAIL com-not-initialized: {text}", flush=True)
+            return 1
+        speakers = f"error:{type(exc).__name__}"
+    print(f"IA_AUDIO_PROBE_OK speakers={speakers}", flush=True)
     return 0
 
 

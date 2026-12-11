@@ -8,6 +8,7 @@ Device ID scheme (all integers, frontend-compatible):
   0 – 9 999   : sounddevice microphone devices
   20 000+N    : soundcard WASAPI loopback speakers (N = index in speaker list)
 """
+import ctypes
 import numpy as np
 import threading
 import platform
@@ -75,10 +76,33 @@ def _is_sc_id(device_id) -> bool:
         return False
 
 
+_COM_INIT_THREADS: set[int] = set()
+
+
+def _ensure_com_initialized() -> None:
+    """按线程初始化 COM。
+
+    模块导入 soundcard 时只在导入线程完成 COM 初始化；HTTP 线程池线程直接枚举
+    会得到 CO_E_NOTINITIALIZED (0x800401f0)，sondcard 调用被异常吞掉后回环设备
+    全部消失。所有可能触碰 soundcard 的线程先走这里。
+    """
+    if platform.system() != "Windows":
+        return
+    tid = threading.get_ident()
+    if tid in _COM_INIT_THREADS:
+        return
+    try:
+        ctypes.windll.ole32.CoInitializeEx(None, 0)
+    except Exception:
+        pass
+    _COM_INIT_THREADS.add(tid)
+
+
 def _get_sc_loopback_devices() -> list[dict]:
     """Return soundcard-based WASAPI loopback device entries."""
     if not _HAS_SC:
         return []
+    _ensure_com_initialized()
     previous_by_guid = {
         meta.get("guid"): int(dev_id)
         for dev_id, meta in _SC_DEVICE_CACHE.items()
