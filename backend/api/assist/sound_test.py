@@ -2,14 +2,19 @@
 
 from __future__ import annotations
 
+import math
+import os
 import queue
 import threading
 import time
+import uuid
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 import numpy as np
 
+from api.common.model_health import get_model_health
+from api.realtime import ws
 from api.realtime.ws import broadcast
 from core.config import get_config
 from core.logger import get_logger
@@ -22,6 +27,7 @@ from services.llm import (
     postprocess_answer_for_mode,
 )
 from services.stt import transcribe_with_fallback
+from .scheduler import model_eligible
 
 PREFLIGHT_SCENARIOS = [
     {
@@ -36,7 +42,10 @@ PREFLIGHT_EXPECTED_PHRASE = "请介绍一下你最近做过的项目"
 PREFLIGHT_AUDIO_PATH = Path(__file__).resolve().parents[2] / "assets" / "preflight_phrase.wav"
 
 _running = False
-_lock = threading.Lock()
+_lock = threading.RLock()
+_cancel_event = threading.Event()
+_watchdog: Optional[threading.Timer] = None
+PREFLIGHT_TIMEOUT_SEC = 180.0
 _log = get_logger("assist.preflight")
 _status: dict = {
     "running": False,
@@ -87,29 +96,45 @@ def match_phrase(expected: str, actual: str) -> tuple[bool, str]:
     return False, f"识别未匹配（识别结果：{actual.strip() or '空'}）"
 
 
-def _set_status(**updates):
+def _set_status(*, generation: Optional[str] = None, **updates):
     with _lock:
+        if generation is not None and (
+            _status.get("preflight_id") != generation or not _status.get("running")
+        ):
+            return
         _status.update(updates)
 
 
-def _set_step(step: str, status: str, detail: str = "", extra: Optional[dict] = None):
+def _set_step(
+    step: str, status: str, detail: str = "", extra: Optional[dict] = None,
+    *, generation: Optional[str] = None,
+):
     entry = {"status": status, "detail": detail}
+    extra = dict(extra or {})
+    if generation is not None:
+        extra["preflight_id"] = generation
     if extra:
         entry.update(extra)
     with _lock:
+        if generation is not None and (
+            _status.get("preflight_id") != generation or not _status.get("running")
+        ):
+            return
         steps = dict(_status.get("steps") or {})
         steps[step] = entry
         _status["steps"] = steps
-    msg = {"type": "preflight_step", "step": step, "status": status, "detail": detail}
-    if extra:
-        msg.update(extra)
-    broadcast(msg)
+        msg = {"type": "preflight_step", "step": step, "status": status, "detail": detail}
+        if extra:
+            msg.update(extra)
+        broadcast(msg)
 
 
 def get_preflight_status() -> dict:
     with _lock:
         return {
             "running": _status.get("running", False),
+            "preflight_id": _status.get("preflight_id"),
+            "cancelled": _status.get("cancelled", False),
             "scenario_id": _status.get("scenario_id"),
             "device_id": _status.get("device_id"),
             "expected_phrase": _status.get("expected_phrase", PREFLIGHT_EXPECTED_PHRASE),
@@ -467,7 +492,24 @@ def resolve_preflight_scenario(scenario_id: str) -> dict:
     return PREFLIGHT_SCENARIOS[0]
 
 
-def generate_preflight_answer(cfg, model_cfg, question: str) -> dict:
+def select_preflight_model(cfg):
+    models = list(getattr(cfg, "models", []) or [])
+    try:
+        active_idx = int(getattr(cfg, "active_model", 0) or 0)
+    except (TypeError, ValueError):
+        active_idx = 0
+    order = [active_idx] if 0 <= active_idx < len(models) else []
+    order.extend(index for index in range(len(models)) if index != active_idx)
+    for index in order:
+        model = models[index]
+        if model_eligible(index, model, need_vision=False, get_model_health=get_model_health):
+            return index, model
+    raise RuntimeError("没有可用的答题模型，请检查模型启用状态、API Key 与健康状态")
+
+
+def generate_preflight_answer(
+    cfg, model_cfg, question: str, abort_check: Optional[Callable[[], bool]] = None,
+) -> dict:
     prompt_mode = PROMPT_MODE_MANUAL_TEXT
     system_prompt = build_system_prompt(
         manual_input=True,
@@ -482,7 +524,10 @@ def generate_preflight_answer(cfg, model_cfg, question: str) -> dict:
         model_cfg,
         [{"role": "user", "content": question}],
         system_prompt=system_prompt,
+        abort_check=abort_check,
     ):
+        if abort_check is not None and abort_check():
+            break
         if chunk_type != "text":
             continue
         if first_token_mono is None and chunk_text:
@@ -499,57 +544,111 @@ def generate_preflight_answer(cfg, model_cfg, question: str) -> dict:
     }
 
 
-def _run_preflight(device_id: Optional[int], scenario_id: str):
+def _preflight_timeout_sec() -> float:
+    try:
+        timeout = float(os.environ.get("IA_PREFLIGHT_TIMEOUT_SEC", PREFLIGHT_TIMEOUT_SEC))
+    except (TypeError, ValueError):
+        return PREFLIGHT_TIMEOUT_SEC
+    return timeout if math.isfinite(timeout) and timeout > 0 else PREFLIGHT_TIMEOUT_SEC
+
+
+def _terminate_preflight(generation: str, message: Optional[str] = None, *, cancelled: bool = False) -> bool:
     global _running
+    with _lock:
+        if _status.get("preflight_id") != generation or not _status.get("running"):
+            return False
+        _status.update(running=False, cancelled=cancelled, error=message, finished_at=time.time())
+        step = "error" if message else "done"
+        entry = {
+            "status": "fail" if message else "done",
+            "detail": f"检测异常: {message}" if message else "真实音频链路检测完成",
+            "preflight_id": generation,
+        }
+        _status["steps"] = {**_status.get("steps", {}), step: entry}
+        _cancel_event.set()
+        if _watchdog is not None:
+            _watchdog.cancel()
+        broadcast({"type": "preflight_step", "step": step, **entry})
+        _running = False
+    return True
+
+
+def _expire_preflight(generation: str) -> bool:
+    with _lock:
+        timeout = _status.get("timeout_sec", PREFLIGHT_TIMEOUT_SEC)
+    message = f"链路检测超时（{timeout:g} 秒），请检查模型网络后重试。"
+    return _terminate_preflight(generation, message)
+
+
+def cancel_preflight() -> bool:
+    with _lock:
+        generation = _status.get("preflight_id")
+    return _terminate_preflight(generation, "链路检测已取消，请重试。", cancelled=True)
+
+
+def _run_preflight(device_id: Optional[int], scenario_id: str, generation: str, cancel_event: threading.Event):
     started_mono = time.monotonic()
     scenario = resolve_preflight_scenario(scenario_id)
     resolved_scenario_id = scenario.get("id", scenario_id)
     expected_phrase = scenario.get("expected_phrase") or PREFLIGHT_EXPECTED_PHRASE
     llm_question = scenario.get("question") or expected_phrase
-    _set_status(
-        running=True,
-        scenario_id=resolved_scenario_id,
-        device_id=device_id,
-        expected_phrase=expected_phrase,
-        captured_transcript=None,
-        match_ok=None,
-        steps={},
-        error=None,
-        started_at=time.time(),
-        finished_at=None,
-    )
+    def aborted() -> bool:
+        if cancel_event.is_set():
+            return True
+        with _lock:
+            return _status.get("preflight_id") != generation or not _status.get("running")
+
+    def set_step(step, status, detail="", extra=None):
+        _set_step(step, status, detail, extra, generation=generation)
+
+    def set_status(**updates):
+        _set_status(generation=generation, **updates)
+
     try:
+        if aborted():
+            return
         _log.info("PREFLIGHT_START scenario=%s requested=%s device_id=%s", resolved_scenario_id, scenario_id, device_id)
         if device_id is None:
             raise RuntimeError("未选择音频设备，无法进行真实音频链路测试")
 
         cfg = get_config()
+        _, model_cfg = select_preflight_model(cfg)
+        if aborted():
+            return
         cap = AudioCapture()
-        _set_step("playback", "running", "准备播放测试音频…")
-        _set_step("capture", "running", "准备捕获真实音频…")
+        set_step("playback", "running", "准备播放测试音频…")
+        set_step("capture", "running", "准备捕获真实音频…")
         try:
+            if aborted():
+                return
             cap.start(device_id)
             time.sleep(0.15)
+            if aborted():
+                return
             captured, playback_elapsed = collect_capture_audio_during_playback(
                 cap,
                 play_preflight_audio,
                 trailing_sec=0.45,
             )
-            _set_step("playback", "pass", f"测试音频已播放（{playback_elapsed:.2f}s）")
+            if aborted():
+                return
+            set_step("playback", "pass", f"测试音频已播放（{playback_elapsed:.2f}s）")
         finally:
             cap.stop()
 
         if captured is None or len(captured) == 0:
-            _set_step("capture", "fail", "未捕获到有效音频")
+            set_step("capture", "fail", "未捕获到有效音频")
             raise RuntimeError("未捕获到有效音频")
 
         energy = float(AudioCapture.compute_energy(captured))
         if energy <= 0.003:
-            _set_step("capture", "fail", f"捕获音量过低（RMS {energy:.4f}）")
+            set_step("capture", "fail", f"捕获音量过低（RMS {energy:.4f}）")
             raise RuntimeError("捕获音量过低，请确认选择带 ★ 的当前系统输出设备，并调高播放音量；Windows soundcard 模式无需 Stereo Mix")
-        _set_step("capture", "pass", f"已捕获真实音频（RMS {energy:.4f}）")
+        set_step("capture", "pass", f"已捕获真实音频（RMS {energy:.4f}）")
 
-        _set_step("stt", "running", "正在识别测试音频…")
+        if aborted():
+            return
+        set_step("stt", "running", "正在识别测试音频…")
         transcript = transcribe_with_fallback(
             captured.astype(np.float32),
             AudioCapture.SAMPLE_RATE,
@@ -558,17 +657,22 @@ def _run_preflight(device_id: Optional[int], scenario_id: str):
             scope="interviewer",
             fallback_on_empty_remote=True,
         ) or ""
-        _set_status(captured_transcript=transcript)
+        if aborted():
+            return
+        set_status(captured_transcript=transcript)
         ok, detail = match_phrase(expected_phrase, transcript)
-        _set_step("stt", "pass" if transcript.strip() else "fail", transcript.strip() or "识别结果为空", {"transcript": transcript})
-        _set_status(match_ok=ok)
-        _set_step("match", "pass" if ok else "fail", detail, {"transcript": transcript, "expected_phrase": expected_phrase})
+        set_step("stt", "pass" if transcript.strip() else "fail", transcript.strip() or "识别结果为空", {"transcript": transcript})
+        set_status(match_ok=ok)
+        set_step("match", "pass" if ok else "fail", detail, {"transcript": transcript, "expected_phrase": expected_phrase})
         if not ok:
             raise RuntimeError(detail)
 
-        _set_step("llm", "running", "正在通过真实答题链路检测 LLM…")
-        model_cfg = cfg.get_active_model()
-        llm_result = generate_preflight_answer(cfg, model_cfg, llm_question)
+        if aborted():
+            return
+        set_step("llm", "running", "正在通过真实答题链路检测 LLM…")
+        llm_result = generate_preflight_answer(cfg, model_cfg, llm_question, abort_check=aborted)
+        if aborted():
+            return
         answer = llm_result["answer"]
         if not answer:
             raise RuntimeError("模型回答为空")
@@ -580,7 +684,7 @@ def _run_preflight(device_id: Optional[int], scenario_id: str):
             llm_result["total_ms"],
             len(answer),
         )
-        _set_step(
+        set_step(
             "llm",
             "pass",
             f"首 token {llm_result['first_token_ms']}ms · 完整 {llm_result['total_ms']}ms",
@@ -593,28 +697,47 @@ def _run_preflight(device_id: Optional[int], scenario_id: str):
             },
         )
 
-        _set_step("ws", "pass", "WebSocket 链路正常（您看到这条就说明已通）")
-        _set_step("done", "done", "真实音频链路检测完成")
+        if aborted():
+            return
+        if ws.client_count() <= 0:
+            set_step("ws", "fail", "无已连接的实时客户端")
+            raise RuntimeError("无已连接的实时客户端，请连接实时页面后重试")
+        set_step("ws", "pass", "已检测到连接中的实时客户端")
+        _terminate_preflight(generation)
         _log.info("PREFLIGHT_DONE scenario=%s elapsed=%.0fms", resolved_scenario_id, (time.monotonic() - started_mono) * 1000)
     except Exception as e:
         _log.error("PREFLIGHT_ERROR scenario=%s requested=%s device_id=%s: %s", resolved_scenario_id, scenario_id, device_id, e, exc_info=True)
-        _set_status(error=str(e))
-        _set_step("error", "fail", f"检测异常: {e}")
-    finally:
-        with _lock:
-            _status["running"] = False
-            _status["finished_at"] = time.time()
-            _running = False
+        _terminate_preflight(generation, str(e))
 
 
 def start_preflight(device_id: Optional[int] = None, scenario_id: str = "self_intro"):
-    global _running
+    global _running, _cancel_event, _watchdog
     with _lock:
         if _running:
             return False
+        generation = f"preflight-{uuid.uuid4().hex}"
+        scenario = resolve_preflight_scenario(scenario_id)
+        timeout = _preflight_timeout_sec()
+        _status.update(
+            running=True, preflight_id=generation, cancelled=False,
+            scenario_id=scenario.get("id", scenario_id), device_id=device_id,
+            expected_phrase=scenario.get("expected_phrase") or PREFLIGHT_EXPECTED_PHRASE,
+            captured_transcript=None, match_ok=None, steps={}, error=None,
+            started_at=time.time(), finished_at=None, timeout_sec=timeout,
+        )
+        _cancel_event = threading.Event()
+        cancel_event = _cancel_event
         _running = True
-    t = threading.Thread(target=_run_preflight, args=(device_id, scenario_id), daemon=True)
-    t.start()
+        _watchdog = threading.Timer(timeout, _expire_preflight, args=(generation,))
+        _watchdog.daemon = True
+        _watchdog.name = "preflight-timeout"
+        _watchdog.start()
+    try:
+        thread = threading.Thread(target=_run_preflight, args=(device_id, scenario_id, generation, cancel_event), daemon=True)
+        thread.start()
+    except Exception as exc:
+        _terminate_preflight(generation, str(exc))
+        raise
     return True
 
 

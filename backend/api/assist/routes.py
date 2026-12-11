@@ -148,8 +148,20 @@ async def api_clear():
 
 @router.post("/ask/cancel")
 async def api_ask_cancel():
+    from api.assist import streaming_registry
+    from api.realtime.ws import broadcast
+
+    # Snapshot before bumping the generation: is_active() flips to False as soon
+    # as cancel_answer_work runs, so a post-cancel snapshot would see nothing.
+    active_answers = streaming_registry.snapshot()
     _bump_generation()
     cancel_answer_work(reset_session_data=False)
+    for entry in active_answers:
+        answer_id = entry.get("id")
+        if not answer_id:
+            continue
+        broadcast({"type": "answer_cancelled", "id": answer_id})
+        streaming_registry.clear(answer_id)
     return {"ok": True}
 
 
@@ -304,6 +316,12 @@ async def api_preflight_status():
     return get_preflight_status()
 
 
+@router.post("/assist/preflight/cancel")
+async def api_preflight_cancel():
+    from .sound_test import cancel_preflight
+    return {"ok": cancel_preflight()}
+
+
 @router.post("/preflight/replay")
 async def api_preflight_replay(body: dict):
     session = get_session()
@@ -364,6 +382,12 @@ async def api_exam_preflight_run():
 async def api_exam_preflight_status():
     from .exam_test import get_exam_preflight_status
     return get_exam_preflight_status()
+
+
+@router.post("/assist/exam-preflight/cancel")
+async def api_exam_preflight_cancel():
+    from .exam_test import cancel_exam_preflight
+    return {"ok": cancel_exam_preflight()}
 
 
 @router.post("/audio-test/output")

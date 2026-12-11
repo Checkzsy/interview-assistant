@@ -6,6 +6,7 @@ import { useInterviewStore } from '@/stores/configStore'
 const apiMock = vi.hoisted(() => ({
   examPreflightRun: vi.fn(),
   examPreflightStatus: vi.fn(),
+  examPreflightCancel: vi.fn(),
 }))
 
 vi.mock('@/lib/api', () => ({ api: apiMock }))
@@ -53,6 +54,7 @@ describe('WrittenExamTest', () => {
       },
     } as any)
     apiMock.examPreflightRun.mockResolvedValue({ ok: true })
+    apiMock.examPreflightCancel.mockResolvedValue({ ok: true })
     apiMock.examPreflightStatus.mockResolvedValue({
       question: '代码题：给定整数数组 nums 和目标值 target，返回两数之和的下标。',
       steps: {},
@@ -61,6 +63,64 @@ describe('WrittenExamTest', () => {
 
   afterEach(() => {
     vi.useRealTimers()
+  })
+
+  it('cancels an active exam preflight, hydrates cancellation and allows retry', async () => {
+    apiMock.examPreflightStatus.mockResolvedValueOnce({
+      running: true, preflight_id: 'exam-cancel',
+      steps: { llm: { status: 'running', detail: '等待模型' } },
+    }).mockResolvedValue({
+      running: false, cancelled: true, preflight_id: 'exam-cancel', steps: {},
+    })
+    render(<WrittenExamTest />)
+    fireEvent.click(await screen.findByRole('button', { name: '取消检测' }))
+
+    await waitFor(() => expect(apiMock.examPreflightCancel).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(screen.queryByRole('button', { name: '取消检测' })).not.toBeInTheDocument())
+    expect(apiMock.examPreflightStatus).toHaveBeenCalledTimes(2)
+    fireEvent.click(screen.getByRole('button', { name: '重新' }))
+    expect(apiMock.examPreflightRun).toHaveBeenCalledTimes(1)
+  })
+
+  it('does not overlap polling requests and recovers from a single status timeout', async () => {
+    vi.useFakeTimers()
+    const pendingStatus = deferred<Record<string, unknown>>()
+    apiMock.examPreflightStatus.mockResolvedValueOnce({
+      running: true, preflight_id: 'exam-timeout',
+      steps: {
+        screenshot: { status: 'pass', detail: '已生成固定截图代码题' },
+        submit: { status: 'pass', detail: '已进入真实截图答题 worker' },
+        llm: { status: 'running', detail: '等待模型' },
+        ws: { status: 'running', detail: '等待片段' },
+      },
+    }).mockReturnValueOnce(pendingStatus.promise)
+    render(<WrittenExamTest />)
+    await act(async () => { await Promise.resolve() })
+    await act(async () => { await vi.advanceTimersByTimeAsync(4000) })
+    expect(apiMock.examPreflightStatus).toHaveBeenCalledTimes(2)
+    expect(apiMock.examPreflightStatus).toHaveBeenLastCalledWith(expect.objectContaining({
+      timeoutMs: expect.any(Number), signal: expect.any(AbortSignal),
+    }))
+
+    await act(async () => { pendingStatus.reject(new DOMException('请求超时', 'AbortError')) })
+    expect(screen.queryByText(/状态请求超时/)).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '取消检测' })).toBeInTheDocument()
+
+    const ws = FakeWebSocket.instances[0]
+    await act(async () => {
+      ws.emit({
+        type: 'answer_done',
+        exam_preflight_id: 'exam-timeout',
+        answer: 'single timeout did not lock the task',
+        first_token_ms: 120,
+        total_ms: 880,
+        model_name: 'GPT-4.1 Vision',
+      })
+      await Promise.resolve()
+    })
+
+    expect(screen.getByText('single timeout did not lock the task')).toBeInTheDocument()
+    expect(screen.getByText('笔试链路畅通，可以开始了！')).toBeInTheDocument()
   })
 
   it('starts fixed screenshot code preflight and renders answer result', async () => {
@@ -123,6 +183,65 @@ describe('WrittenExamTest', () => {
     expect(screen.getAllByText(/完整 880ms/).length).toBeGreaterThan(0)
     expect(screen.getByText('笔试链路畅通，可以开始了！')).toBeInTheDocument()
     expect(apiMock.examPreflightStatus).toHaveBeenCalledTimes(2)
+  })
+
+  it('cancels immediately once the start request has resolved even before the first poll', async () => {
+    apiMock.examPreflightStatus.mockResolvedValue({
+      running: true, preflight_id: 'preflight-late-cancel', steps: { llm: { status: 'running', detail: '检测中' } },
+    })
+    const pendingRun = deferred<{ ok: boolean; preflight_id: string }>()
+    apiMock.examPreflightRun.mockReturnValueOnce(pendingRun.promise)
+
+    render(<WrittenExamTest />)
+    act(() => screen.getByRole('button', { name: '开始检测' }).click())
+    await act(async () => {
+      pendingRun.resolve({ ok: true, preflight_id: 'preflight-late-cancel' })
+      await pendingRun.promise
+    })
+
+    fireEvent.click(screen.getByRole('button', { name: '取消检测' }))
+    await waitFor(() => expect(apiMock.examPreflightCancel).toHaveBeenCalledTimes(1))
+  })
+
+  it('recovers the retry button when a pending cancel meets a failed start', async () => {
+    const pendingRun = deferred<{ ok: boolean; preflight_id: string }>()
+    apiMock.examPreflightRun.mockReturnValueOnce(pendingRun.promise)
+
+    render(<WrittenExamTest />)
+    act(() => screen.getByRole('button', { name: '开始检测' }).click())
+    fireEvent.click(screen.getByRole('button', { name: '取消检测' }))
+
+    await act(async () => {
+      pendingRun.reject(new Error('start failed'))
+      await pendingRun.promise.catch(() => undefined)
+    })
+
+    expect(screen.getByRole('button', { name: '重新' })).toBeEnabled()
+    expect(apiMock.examPreflightCancel).not.toHaveBeenCalled()
+  })
+
+  it('cancels only after an in-flight start request has completed', async () => {
+    apiMock.examPreflightStatus.mockResolvedValue({
+      running: false, cancelled: true, preflight_id: 'preflight-cancel-pending', steps: {},
+    })
+    const pendingRun = deferred<{ ok: boolean; preflight_id: string }>()
+    apiMock.examPreflightRun.mockReturnValueOnce(pendingRun.promise)
+
+    render(<WrittenExamTest />)
+    act(() => screen.getByRole('button', { name: '开始检测' }).click())
+    expect(apiMock.examPreflightRun).toHaveBeenCalledTimes(1)
+
+    fireEvent.click(screen.getByRole('button', { name: '取消检测' }))
+    expect(apiMock.examPreflightCancel).not.toHaveBeenCalled()
+
+    await act(async () => {
+      pendingRun.resolve({ ok: true, preflight_id: 'preflight-cancel-pending' })
+      await pendingRun.promise
+    })
+
+    await waitFor(() => expect(apiMock.examPreflightCancel).toHaveBeenCalledTimes(1))
+    expect(apiMock.examPreflightStatus).toHaveBeenCalled()
+    expect(screen.queryByRole('button', { name: '取消检测' })).not.toBeInTheDocument()
   })
 
   it('ignores rapid duplicate preflight starts while the run request is pending', async () => {
@@ -496,7 +615,7 @@ describe('WrittenExamTest', () => {
     expect(screen.queryByText('迟到的 LLM running 事件')).not.toBeInTheDocument()
   })
 
-  it('marks answer errors on the LLM and UI preflight steps', async () => {
+  it('attributes answer errors to the running LLM step', async () => {
     render(<WrittenExamTest />)
 
     const ws = FakeWebSocket.instances[0]
@@ -516,11 +635,12 @@ describe('WrittenExamTest', () => {
 
     expect(screen.getAllByText('模型调用超时').length).toBeGreaterThan(0)
     expect(screen.getByText('已收到真实答题错误事件')).toBeInTheDocument()
-    expect(screen.getByText('未收到可展示的笔试答案')).toBeInTheDocument()
+    expect(screen.getAllByText('检测异常，未执行').length).toBeGreaterThanOrEqual(2)
+    expect(screen.queryByText('未收到可展示的笔试答案')).not.toBeInTheDocument()
     expect(screen.getByText('部分环节异常，请检查配置后重试')).toBeInTheDocument()
   })
 
-  it('marks startup request failures as failed preflight steps', async () => {
+  it('marks startup request failures on submit without failing unstarted steps', async () => {
     apiMock.examPreflightRun.mockRejectedValueOnce(new Error('笔试链路检测已在运行中'))
     render(<WrittenExamTest />)
 
@@ -529,7 +649,8 @@ describe('WrittenExamTest', () => {
     await waitFor(() => {
       expect(screen.getAllByText('笔试链路检测已在运行中').length).toBeGreaterThan(0)
     })
-    expect(screen.getByText('未收到可展示的笔试答案')).toBeInTheDocument()
+    expect(screen.queryByText('未收到可展示的笔试答案')).not.toBeInTheDocument()
+    expect(screen.getAllByText('检测异常，未执行').length).toBeGreaterThanOrEqual(2)
     expect(screen.getByText('部分环节异常，请检查配置后重试')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '重新' })).toBeEnabled()
   })
@@ -611,11 +732,248 @@ describe('WrittenExamTest', () => {
     render(<WrittenExamTest />)
 
     expect((await screen.findAllByText('检测异常: 模型回答为空')).length).toBeGreaterThan(0)
-    expect(screen.getByText('未收到可展示的笔试答案')).toBeInTheDocument()
+    expect(screen.queryByText('未收到可展示的笔试答案')).not.toBeInTheDocument()
+    expect(screen.getAllByText('检测异常，未执行').length).toBeGreaterThanOrEqual(3)
     expect(screen.getByText('部分环节异常，请检查配置后重试')).toBeInTheDocument()
   })
 
-  it('warns when no vision model is configured', () => {
+  it('converges a screenshot timeout without leaving spinners or failing unstarted steps', async () => {
+    apiMock.examPreflightStatus.mockResolvedValueOnce({
+      running: false,
+      timed_out: true,
+      error: '检测未在限定时间内完成（180 秒），可重新检测。',
+      preflight_id: 'preflight-shot-timeout',
+      steps: {
+        screenshot: { status: 'running', detail: '正在生成固定截图代码题…' },
+        error: { status: 'fail', detail: '检测未在限定时间内完成（180 秒），可重新检测。' },
+      },
+    })
+
+    render(<WrittenExamTest />)
+
+    await waitFor(() => {
+      expect(screen.getByText('检测未在限定时间内完成，该步骤已中止')).toBeInTheDocument()
+    })
+    expect(screen.getAllByText('检测未在限定时间内完成，未执行')).toHaveLength(4)
+    expect(screen.queryByText('未收到可展示的笔试答案')).not.toBeInTheDocument()
+    expect(screen.getAllByText(/未在限定时间内完成/).length).toBeGreaterThanOrEqual(2)
+    expect(document.querySelectorAll('.animate-spin')).toHaveLength(0)
+    expect(screen.getByRole('button', { name: '重新' })).toBeEnabled()
+  })
+
+  it('renders cancellation neutrally and stops every running step', async () => {
+    apiMock.examPreflightStatus
+      .mockResolvedValueOnce({
+        running: true,
+        preflight_id: 'preflight-cancel-neutral',
+        steps: {
+          llm: { status: 'running', detail: '等待模型' },
+          ws: { status: 'running', detail: '等待片段' },
+        },
+      })
+      .mockResolvedValue({
+        running: false,
+        cancelled: true,
+        preflight_id: 'preflight-cancel-neutral',
+        steps: {
+          llm: { status: 'running', detail: '等待模型' },
+          ws: { status: 'running', detail: '等待片段' },
+        },
+      })
+
+    render(<WrittenExamTest />)
+    fireEvent.click(await screen.findByRole('button', { name: '取消检测' }))
+
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: '取消检测' })).not.toBeInTheDocument()
+    })
+    expect(screen.getAllByText('检测已取消，可重新检测').length).toBeGreaterThan(0)
+    expect(screen.queryByText('部分环节异常，请检查配置后重试')).not.toBeInTheDocument()
+    expect(screen.getAllByText('检测已取消，该步骤已中止')).toHaveLength(2)
+    expect(screen.getAllByText('检测已取消，未执行')).toHaveLength(3)
+    expect(document.querySelectorAll('.animate-spin')).toHaveLength(0)
+    expect(document.querySelectorAll('.text-accent-red')).toHaveLength(0)
+  })
+
+  it('converges websocket timeouts onto running steps only', async () => {
+    render(<WrittenExamTest />)
+
+    const ws = FakeWebSocket.instances[0]
+    await act(async () => {
+      ws.emit({
+        type: 'answer_start',
+        exam_preflight_id: 'preflight-ws-timeout',
+        model_name: 'GPT-4.1 Vision',
+      })
+      ws.emit({
+        type: 'exam_preflight_step',
+        preflight_id: 'preflight-ws-timeout',
+        step: 'error',
+        status: 'fail',
+        timed_out: true,
+        detail: '检测未在限定时间内完成（180 秒），可重新检测。',
+      })
+      await Promise.resolve()
+    })
+
+    expect(screen.getAllByText('检测未在限定时间内完成，该步骤已中止')).toHaveLength(2)
+    expect(screen.getAllByText('检测未在限定时间内完成，未执行')).toHaveLength(2)
+    expect(screen.queryByText('未收到可展示的笔试答案')).not.toBeInTheDocument()
+    expect(screen.getAllByText('检测未在限定时间内完成，可重新检测').length).toBeGreaterThan(0)
+    expect(document.querySelectorAll('.animate-spin')).toHaveLength(0)
+  })
+
+  it('shows a recoverable warning after three status failures and accepts late answer_done', async () => {
+    vi.useFakeTimers()
+    apiMock.examPreflightStatus
+      .mockResolvedValueOnce({
+        running: true,
+        preflight_id: 'preflight-dead-status',
+        steps: {
+          screenshot: { status: 'pass', detail: '截图完成' },
+          submit: { status: 'pass', detail: '提交完成' },
+          llm: { status: 'running', detail: '等待模型' },
+        },
+      })
+      .mockRejectedValue(new DOMException('请求超时', 'AbortError'))
+
+    render(<WrittenExamTest />)
+    await act(async () => { await Promise.resolve() })
+    expect(screen.getByRole('button', { name: '取消检测' })).toBeInTheDocument()
+
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
+    }
+
+    expect(screen.getAllByText(/状态请求超时/).length).toBeGreaterThan(0)
+    expect(screen.getByRole('button', { name: '取消检测' })).toBeInTheDocument()
+    expect(screen.queryByText('部分环节异常，请检查配置后重试')).not.toBeInTheDocument()
+    await act(async () => {
+      FakeWebSocket.instances[0].emit({
+        type: 'answer_done', exam_preflight_id: 'preflight-dead-status',
+        answer: 'late authoritative answer',
+      })
+      await Promise.resolve()
+    })
+    expect(screen.getByText('late authoritative answer')).toBeInTheDocument()
+    expect(screen.getByText('笔试链路畅通，可以开始了！')).toBeInTheDocument()
+    expect(screen.queryByText(/状态请求超时/)).not.toBeInTheDocument()
+  })
+
+  it('keeps accepting answer_done when websocket activity is fresh during status failures', async () => {
+    vi.useFakeTimers()
+    apiMock.examPreflightStatus
+      .mockResolvedValueOnce({
+        running: true,
+        preflight_id: 'preflight-ws-fresh',
+        steps: {
+          screenshot: { status: 'pass', detail: '已生成固定截图代码题' },
+          submit: { status: 'pass', detail: '已进入真实截图答题 worker' },
+          llm: { status: 'running', detail: '等待模型' },
+          ws: { status: 'running', detail: '等待片段' },
+        },
+      })
+      .mockRejectedValue(new DOMException('请求超时', 'AbortError'))
+
+    render(<WrittenExamTest />)
+    await act(async () => { await Promise.resolve() })
+    const ws = FakeWebSocket.instances[0]
+    await act(async () => {
+      ws.emit({ type: 'answer_chunk', exam_preflight_id: 'preflight-ws-fresh', chunk: '仍在输出' })
+      await Promise.resolve()
+    })
+
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
+    }
+
+    expect(screen.getByRole('button', { name: '取消检测' })).toBeInTheDocument()
+    expect(screen.queryByText(/状态请求超时/)).not.toBeInTheDocument()
+
+    await act(async () => {
+      ws.emit({
+        type: 'answer_done',
+        exam_preflight_id: 'preflight-ws-fresh',
+        answer: 'websocket stayed authoritative',
+        first_token_ms: 100,
+        total_ms: 900,
+        model_name: 'GPT-4.1 Vision',
+      })
+      await Promise.resolve()
+    })
+
+    expect(screen.getByText('websocket stayed authoritative')).toBeInTheDocument()
+    expect(screen.getByText('笔试链路畅通，可以开始了！')).toBeInTheDocument()
+  })
+
+  it('continues polling after a failure and accepts authoritative success status', async () => {
+    vi.useFakeTimers()
+    apiMock.examPreflightStatus
+      .mockResolvedValueOnce({
+        running: true, preflight_id: 'poll-recovery',
+        steps: { screenshot: { status: 'running', detail: '截图中' } },
+      })
+      .mockRejectedValueOnce(new DOMException('请求超时', 'AbortError'))
+      .mockResolvedValueOnce({
+        running: false, preflight_id: 'poll-recovery',
+        steps: {
+          screenshot: { status: 'pass', detail: '截图完成' },
+          submit: { status: 'pass', detail: '提交完成' },
+          llm: { status: 'pass', detail: '回答完成', answer: 'recovered from status' },
+          ws: { status: 'pass', detail: '推送完成' },
+          ui: { status: 'pass', detail: '展示完成' },
+          done: { status: 'done', detail: '完成' },
+        },
+      })
+    render(<WrittenExamTest />)
+    await act(async () => { await Promise.resolve() })
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
+    expect(screen.getByRole('button', { name: '取消检测' })).toBeInTheDocument()
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
+    expect(apiMock.examPreflightStatus).toHaveBeenCalledTimes(3)
+    expect(screen.getByText('recovered from status')).toBeInTheDocument()
+    expect(screen.getByText('笔试链路畅通，可以开始了！')).toBeInTheDocument()
+  })
+
+  it('keeps a running status with an error field recoverable until explicit completion', async () => {
+    apiMock.examPreflightStatus.mockResolvedValueOnce({
+      running: true, preflight_id: 'running-with-error', error: '暂时网络异常',
+      steps: {
+        screenshot: { status: 'pass', detail: '截图完成' },
+        submit: { status: 'pass', detail: '提交完成' },
+        llm: { status: 'running', detail: '模型运行中' },
+      },
+    })
+    render(<WrittenExamTest />)
+    await act(async () => { await Promise.resolve() })
+    expect(screen.getByRole('button', { name: '取消检测' })).toBeInTheDocument()
+    await act(async () => {
+      FakeWebSocket.instances[0].emit({
+        type: 'answer_done', exam_preflight_id: 'running-with-error', answer: 'authoritative completion',
+      })
+    })
+    expect(screen.getByText('authoritative completion')).toBeInTheDocument()
+    expect(screen.getByText('笔试链路畅通，可以开始了！')).toBeInTheDocument()
+  })
+
+  it('rejects late success after authoritative cancellation', async () => {
+    apiMock.examPreflightStatus.mockResolvedValueOnce({
+      running: false, cancelled: true, preflight_id: 'cancelled-lock',
+      steps: { llm: { status: 'running', detail: '等待模型' } },
+    })
+    render(<WrittenExamTest />)
+    await act(async () => { await Promise.resolve() })
+    await act(async () => {
+      FakeWebSocket.instances[0].emit({
+        type: 'answer_done', exam_preflight_id: 'cancelled-lock', answer: 'must be ignored',
+      })
+    })
+    expect(screen.queryByText('must be ignored')).not.toBeInTheDocument()
+    expect(screen.getAllByText('检测已取消，可重新检测').length).toBeGreaterThan(0)
+    expect(document.querySelectorAll('.animate-spin')).toHaveLength(0)
+  })
+
+  it('warns when no vision model is configured', async () => {
     useInterviewStore.setState({
       config: {
         model_name: 'Text Model',
@@ -625,6 +983,7 @@ describe('WrittenExamTest', () => {
     } as any)
 
     render(<WrittenExamTest />)
+    await act(async () => { await Promise.resolve() })
 
     expect(screen.getByText('固定截图代码题需要支持视觉的模型。')).toBeInTheDocument()
   })

@@ -4,8 +4,12 @@ import threading
 import time
 import json
 import re
+import math
+import os
+from contextlib import closing
 from types import SimpleNamespace
 from openai import OpenAI
+import httpx
 import openai
 import requests
 from typing import Callable, Generator, Optional
@@ -13,6 +17,20 @@ from core.config import get_config
 from core.logger import get_logger
 
 _log = get_logger("llm.streaming")
+
+
+def _timeout_from_env(name: str, default: float) -> float:
+    try:
+        value = float(os.environ.get(name, default))
+        return value if math.isfinite(value) and value > 0 else default
+    except (TypeError, ValueError):
+        return default
+
+
+LLM_CONNECT_TIMEOUT_SEC = _timeout_from_env("IA_LLM_CONNECT_TIMEOUT_SEC", 5.0)
+LLM_READ_TIMEOUT_SEC = _timeout_from_env("IA_LLM_READ_TIMEOUT_SEC", 90.0)
+LLM_FIRST_CHUNK_TIMEOUT_SEC = _timeout_from_env("IA_LLM_FIRST_CHUNK_TIMEOUT_SEC", 60.0)
+LLM_TOTAL_TIMEOUT_SEC = _timeout_from_env("IA_LLM_TOTAL_TIMEOUT_SEC", 240.0)
 
 
 # ---------------------------------------------------------------------------
@@ -31,6 +49,12 @@ class LLMError(Exception):
 
 class LLMTimeout(LLMError):
     user_msg = "大模型响应超时（请检查网络或更换模型）。"
+
+
+class _StreamDeadlineExceeded(LLMError):
+    def __init__(self, message: str):
+        super().__init__(message)
+        self.user_msg = message
 
 
 class LLMAuthError(LLMError):
@@ -130,6 +154,13 @@ def get_client_for_model(model_cfg) -> OpenAI:
                 api_key=model_cfg.api_key,
                 base_url=model_cfg.api_base_url,
                 default_headers=_openai_compat_headers(),
+                timeout=httpx.Timeout(
+                    connect=LLM_CONNECT_TIMEOUT_SEC,
+                    read=LLM_READ_TIMEOUT_SEC,
+                    write=LLM_READ_TIMEOUT_SEC,
+                    pool=LLM_CONNECT_TIMEOUT_SEC,
+                ),
+                max_retries=0,
             )
             _client_cache[key] = client
         return client
@@ -508,7 +539,20 @@ def _stream_via_http(model_cfg, full_messages, cfg, think_params):
         payload.update(think_params)
     # timeout=(connect, read): read 是「两次 byte 之间」的间隔上限，
     # 而非整体响应时长，正好适合长流式（避免 60s 总超时硬截断）。
-    with requests.post(url, headers=headers, json=payload, stream=True, timeout=(10, 90)) as resp:
+    response = requests.post(url, headers=headers, json=payload, stream=True, timeout=(10, 90))
+    return _HTTPStream(response)
+
+
+class _HTTPStream:
+    def __init__(self, response):
+        self.response = response
+
+    def __iter__(self):
+        return _iter_http_chunks(self.response)
+
+
+def _iter_http_chunks(response):
+    with response as resp:
         if resp.status_code >= 400:
             try:
                 body = resp.json()
@@ -561,6 +605,74 @@ def _stream_via_http(model_cfg, full_messages, cfg, think_params):
             yield SimpleNamespace(choices=chunk_choices, usage=usage_obj)
 
 
+def _watch_stream(response, abort_check, started_at):
+    stopped = threading.Event()
+    state_lock = threading.Lock()
+    first_read_at = time.monotonic()
+    received_first = False
+    closed = False
+    reason = None
+
+    def close_stream():
+        nonlocal closed
+        with state_lock:
+            if closed:
+                return
+            closed = True
+        close = getattr(response, "close", None)
+        if not callable(close):
+            close = getattr(getattr(response, "response", None), "close", None)
+        if callable(close):
+            try:
+                close()
+            except Exception:
+                _log.debug("Stream close failed", exc_info=True)
+
+    def check():
+        nonlocal reason
+        with state_lock:
+            if reason is None:
+                now = time.monotonic()
+                if abort_check and abort_check():
+                    reason = "abort"
+                elif now - started_at >= LLM_TOTAL_TIMEOUT_SEC:
+                    reason = _StreamDeadlineExceeded(f"生成超时（{LLM_TOTAL_TIMEOUT_SEC:g} 秒）")
+                elif not received_first and now - first_read_at >= LLM_FIRST_CHUNK_TIMEOUT_SEC:
+                    reason = _StreamDeadlineExceeded(f"首块响应超时（{LLM_FIRST_CHUNK_TIMEOUT_SEC:g} 秒）")
+            return reason
+
+    def watch():
+        while not stopped.wait(0.2):
+            if check() is not None:
+                close_stream()
+                return
+
+    watchdog = threading.Thread(target=watch, name="llm-stream-watchdog", daemon=True)
+    watchdog.start()
+    try:
+        try:
+            for chunk in response:
+                if check() is not None:
+                    break
+                if chunk.choices:
+                    delta = chunk.choices[0].delta
+                    if (getattr(delta, "content", None)
+                            or getattr(delta, "reasoning_content", None)
+                            or getattr(delta, "reasoning", None)):
+                        with state_lock:
+                            received_first = True
+                yield chunk
+        except Exception:
+            if check() is None:
+                raise
+        outcome = check()
+        if isinstance(outcome, LLMError):
+            raise outcome
+    finally:
+        stopped.set()
+        close_stream()
+
+
 def _config_with_think_override(cfg, override_think_mode: Optional[bool]):
     if override_think_mode is None:
         return cfg
@@ -581,6 +693,7 @@ def chat_stream(
     """Yields (chunk_type, text) tuples. chunk_type is 'think' or 'text'."""
     from api.realtime.ws import broadcast
 
+    started_at = time.monotonic()
     cfg = _config_with_think_override(get_config(), override_think_mode)
     active_model = cfg.get_active_model()
     clean_messages = _sanitize_messages(messages, active_model.supports_vision)
@@ -596,6 +709,10 @@ def chat_stream(
     last_error = None
     for idx, model in enumerate(models_to_try):
         try:
+            if abort_check and abort_check():
+                return
+            if time.monotonic() - started_at >= LLM_TOTAL_TIMEOUT_SEC:
+                raise _StreamDeadlineExceeded(f"生成超时（{LLM_TOTAL_TIMEOUT_SEC:g} 秒）")
             if idx > 0:
                 full_messages_adj = _sanitize_messages(full_messages, model.supports_vision)
                 broadcast({
@@ -609,26 +726,27 @@ def chat_stream(
 
             response = _try_stream_with_model(model, full_messages_adj, cfg)
             last_usage = (0, 0)
-            for chunk in response:
-                if abort_check and abort_check():
-                    return
-                if chunk.choices:
-                    delta = chunk.choices[0].delta
-                    reasoning = getattr(delta, "reasoning_content", None) or getattr(delta, "reasoning", None)
-                    if reasoning and _should_emit_think(model, cfg):
-                        yield ("think", reasoning)
-                    if delta.content:
-                        yield ("text", delta.content)
-                if hasattr(chunk, "usage") and chunk.usage:
-                    prompt_delta, completion_delta, last_usage = _usage_delta(
-                        chunk.usage.prompt_tokens or 0,
-                        chunk.usage.completion_tokens or 0,
-                        last_usage,
-                    )
-                    _add_tokens(prompt_delta, completion_delta, model.name)
-                    _broadcast_tokens()
+            with closing(_watch_stream(response, abort_check, started_at)) as chunks:
+                for chunk in chunks:
+                    if chunk.choices:
+                        delta = chunk.choices[0].delta
+                        reasoning = getattr(delta, "reasoning_content", None) or getattr(delta, "reasoning", None)
+                        if reasoning and _should_emit_think(model, cfg):
+                            yield ("think", reasoning)
+                        if delta.content:
+                            yield ("text", delta.content)
+                    if hasattr(chunk, "usage") and chunk.usage:
+                        prompt_delta, completion_delta, last_usage = _usage_delta(
+                            chunk.usage.prompt_tokens or 0,
+                            chunk.usage.completion_tokens or 0,
+                            last_usage,
+                        )
+                        _add_tokens(prompt_delta, completion_delta, model.name)
+                        _broadcast_tokens()
             return
 
+        except _StreamDeadlineExceeded:
+            raise
         except _RETRYABLE_ERRORS as e:
             err = _classify_exception(e)
             _log.warning(
@@ -680,6 +798,7 @@ def chat_stream_single_model(
     override_max_tokens: Optional[int] = None,
 ) -> Generator[tuple[str, str], None, None]:
     """仅使用指定模型流式输出，不做跨模型降级（供并行答题）。"""
+    started_at = time.monotonic()
     cfg = _config_with_think_override(get_config(), override_think_mode)
     if override_max_tokens is not None:
         cfg = _copy_config_with_updates(cfg, {"max_tokens": max(1, int(override_max_tokens))})
@@ -697,34 +816,36 @@ def chat_stream_single_model(
         # 可安全重试；一旦产出过 chunk 就不再重试（重试会导致答案重复）。
         response = _try_stream_with_model(model_cfg, full_messages, cfg)
         last_usage = (0, 0)
-        for chunk in response:
-            if abort_check and abort_check():
-                return
-            if chunk.choices:
-                delta = chunk.choices[0].delta
-                reasoning = getattr(delta, "reasoning_content", None) or getattr(delta, "reasoning", None)
-                if reasoning and emit_think:
-                    yield ("think", reasoning)
-                if delta.content:
-                    yield ("text", delta.content)
-            if hasattr(chunk, "usage") and chunk.usage:
-                prompt_tokens, completion_tokens, last_usage = _usage_delta(
-                    chunk.usage.prompt_tokens or 0,
-                    chunk.usage.completion_tokens or 0,
-                    last_usage,
-                )
-                _add_tokens(prompt_tokens, completion_tokens, model_name)
-                if usage_callback:
-                    usage_callback(prompt_tokens, completion_tokens, model_name)
-                _broadcast_tokens()
+        with closing(_watch_stream(response, abort_check, started_at)) as chunks:
+            for chunk in chunks:
+                if chunk.choices:
+                    delta = chunk.choices[0].delta
+                    reasoning = getattr(delta, "reasoning_content", None) or getattr(delta, "reasoning", None)
+                    if reasoning and emit_think:
+                        yield ("think", reasoning)
+                    if delta.content:
+                        yield ("text", delta.content)
+                if hasattr(chunk, "usage") and chunk.usage:
+                    prompt_tokens, completion_tokens, last_usage = _usage_delta(
+                        chunk.usage.prompt_tokens or 0,
+                        chunk.usage.completion_tokens or 0,
+                        last_usage,
+                    )
+                    _add_tokens(prompt_tokens, completion_tokens, model_name)
+                    if usage_callback:
+                        usage_callback(prompt_tokens, completion_tokens, model_name)
+                    _broadcast_tokens()
 
     phase = "connect"
+    stream = None
     try:
         attempts_used = 0
         for attempt in range(_LLM_RETRY_MAX_ATTEMPTS):
             attempts_used = attempt + 1
             if abort_check and abort_check():
                 return
+            if time.monotonic() - started_at >= LLM_TOTAL_TIMEOUT_SEC:
+                raise _StreamDeadlineExceeded(f"生成超时（{LLM_TOTAL_TIMEOUT_SEC:g} 秒）")
             try:
                 candidate = _open_stream()
                 first = next(candidate)
@@ -757,3 +878,6 @@ def chat_stream_single_model(
         # needs a terminal error state so a failed request is not persisted or
         # presented as a successful answer card.
         raise err from None
+    finally:
+        if stream is not None:
+            stream.close()

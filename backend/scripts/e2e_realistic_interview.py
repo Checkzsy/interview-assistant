@@ -186,8 +186,6 @@ async def run_test():
         listener = asyncio.create_task(ws_listener())
 
         rapid_latencies: list[float] = []
-        group_start: float | None = None
-        prev_type = ""
 
         for idx, (q_type, question) in enumerate(QUESTIONS):
             r = RoundResult(idx=idx, q_type=q_type, question=question)
@@ -338,7 +336,6 @@ async def run_test():
     print()
 
     # Tech term coverage check
-    tech_terms_in_answers = {}
     key_terms = [
         "Redis", "skiplist", "B+", "Kubernetes", "k8s", "Pod", "Ingress",
         "MySQL", "deadlock", "InnoDB", "CAS", "goroutine", "channel",

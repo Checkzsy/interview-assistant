@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import * as apiModule from './api'
 import { api, getErrorMessage } from './api'
 
 function jsonResponse(body: unknown, init: ResponseInit) {
@@ -115,5 +116,100 @@ describe('stt preparation api', () => {
       config_version: 'v-1',
       preparation: { revision: 3 },
     })
+  })
+})
+
+describe('request cancellation and deadlines', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+    vi.unstubAllGlobals()
+  })
+
+  it('does not impose a deadline on long-running requests by default', async () => {
+    vi.useFakeTimers()
+    let resolveFetch!: (value: Response) => void
+    const fetchMock = vi.fn().mockImplementation(() => new Promise<Response>((resolve) => { resolveFetch = resolve }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const pending = api.getConfig()
+    await vi.advanceTimersByTimeAsync(60000)
+    expect(fetchMock.mock.calls[0][1].signal.aborted).toBe(false)
+    resolveFetch(jsonResponse({ ok: true }, { status: 200 }))
+    await expect(pending).resolves.toEqual({ ok: true })
+  })
+
+  it('honors a custom status request timeout even with an external signal', async () => {
+    vi.useFakeTimers()
+    const controller = new AbortController()
+    vi.stubGlobal('fetch', vi.fn().mockImplementation(() => new Promise(() => {})))
+
+    const result = expect(apiModule.request('/api/preflight/status', {
+      timeoutMs: 1500, signal: controller.signal,
+    })).rejects.toMatchObject({ name: 'AbortError' })
+    await vi.advanceTimersByTimeAsync(1500)
+    await result
+    expect(controller.signal.aborted).toBe(false)
+  })
+
+  it('keeps external aborts distinguishable from network failures', async () => {
+    const controller = new AbortController()
+    const fetchMock = vi.fn().mockImplementation(() => new Promise(() => {}))
+    vi.stubGlobal('fetch', fetchMock)
+
+    const result = expect(apiModule.fetchBackend('/api/preflight/status', {
+      signal: controller.signal, timeoutMs: 20000,
+    })).rejects.toMatchObject({ name: 'AbortError' })
+    controller.abort(new Error('caller cancelled'))
+    await result
+    expect(fetchMock.mock.calls[0][1].signal.aborted).toBe(true)
+  })
+
+  it('rejects an already aborted signal without sending a request', async () => {
+    const controller = new AbortController()
+    controller.abort()
+    const fetchMock = vi.fn()
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(apiModule.request('/api/preflight/status', {
+      signal: controller.signal,
+    })).rejects.toMatchObject({ name: 'AbortError' })
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+
+  it('keeps the deadline active while the response body is stalled', async () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true, status: 200,
+      text: () => new Promise(() => {}),
+    }))
+
+    const result = expect(apiModule.request('/api/preflight/status', {
+      timeoutMs: 20000,
+    })).rejects.toMatchObject({ name: 'AbortError' })
+    await vi.advanceTimersByTimeAsync(20000)
+    await result
+  })
+
+  it('returns the original response body and releases the timeout and abort listener', async () => {
+    vi.useFakeTimers()
+    const controller = new AbortController()
+    const removeListener = vi.spyOn(controller.signal, 'removeEventListener')
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(jsonResponse({ running: false, steps: {} }, { status: 200 })))
+
+    await expect(apiModule.request('/api/preflight/status', { signal: controller.signal }))
+      .resolves.toEqual({ running: false, steps: {} })
+    expect(vi.getTimerCount()).toBe(0)
+    expect(removeListener).toHaveBeenCalledWith('abort', expect.any(Function))
+  })
+
+  it.each([
+    ['preflightCancel', '/api/assist/preflight/cancel'],
+    ['examPreflightCancel', '/api/assist/exam-preflight/cancel'],
+  ] as const)('posts %s to the cancellation endpoint and preserves ok=false', async (method, path) => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ ok: false }, { status: 200 }))
+    vi.stubGlobal('fetch', fetchMock)
+
+    await expect(api[method]()).resolves.toEqual({ ok: false })
+    expect(fetchMock).toHaveBeenCalledWith(expect.stringContaining(path), expect.objectContaining({ method: 'POST' }))
   })
 })

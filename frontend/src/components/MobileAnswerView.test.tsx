@@ -84,6 +84,58 @@ describe('MobileAnswerView', () => {
     expect(screen.getByTestId('mobile-answer-pending').textContent).toContain('生成中')
   })
 
+  it('shows the final error above a partial answer and offers a retry path', () => {
+    useInterviewStore.setState({
+      qaPairs: [
+        pair({
+          id: 'qa-1',
+          question: '解释一下快速排序',
+          answer: '快速排序的核心是分区。',
+          status: 'error',
+          errorMessage: '生成超时（11 秒）',
+        }),
+      ],
+    })
+
+    render(<MobileAnswerView />)
+
+    expect(screen.getByTestId('mobile-answer-error')).toHaveTextContent('回答中断')
+    expect(screen.getByTestId('mobile-answer-error')).toHaveTextContent('生成超时（11 秒）')
+    expect(screen.getByTestId('mobile-answer-body').textContent).toContain('快速排序的核心是分区。')
+    expect(screen.getByRole('link', { name: /重新提问/ })).toHaveAttribute('href', '/')
+  })
+
+  it('shows a cancelled final state and hides the partial answer', () => {
+    useInterviewStore.setState({
+      qaPairs: [
+        pair({
+          id: 'qa-1',
+          question: '解释一下快速排序',
+          answer: '这是取消前的半截正文',
+          status: 'cancelled',
+        }),
+      ],
+    })
+
+    render(<MobileAnswerView />)
+
+    expect(screen.getByTestId('mobile-answer-cancelled')).toHaveTextContent('已取消')
+    expect(screen.queryByTestId('mobile-answer-body')).not.toBeInTheDocument()
+    expect(screen.queryByText('这是取消前的半截正文')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('mobile-answer-pending')).not.toBeInTheDocument()
+  })
+
+  it('shows cancelled instead of a generating hint before any content arrives', () => {
+    useInterviewStore.setState({
+      qaPairs: [pair({ id: 'qa-1', question: '解释一下快速排序', answer: '', status: 'cancelled' })],
+    })
+
+    render(<MobileAnswerView />)
+
+    expect(screen.getByTestId('mobile-answer-cancelled')).toHaveTextContent('已取消')
+    expect(screen.queryByTestId('mobile-answer-pending')).not.toBeInTheDocument()
+  })
+
   it('shows an empty state before the first question', () => {
     render(<MobileAnswerView />)
     expect(screen.getByTestId('mobile-answer-empty').textContent).toContain('等待')

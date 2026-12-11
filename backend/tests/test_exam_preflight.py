@@ -246,7 +246,7 @@ def test_start_exam_preflight_returns_thread_preflight_id(monkeypatch: pytest.Mo
             self.target(*self.args)
 
     monkeypatch.setattr(exam_test, "_run_exam_preflight", fake_run)
-    monkeypatch.setattr(exam_test.threading, "Thread", FakeThread)
+    monkeypatch.setattr(exam_test, "_Thread", FakeThread)
 
     preflight_id = exam_test.start_exam_preflight()
 
@@ -269,7 +269,7 @@ def test_start_exam_preflight_does_not_spawn_during_active_session(
         def __init__(self, **_kwargs):
             raise AssertionError("preflight thread must not be created")
 
-    monkeypatch.setattr(exam_test.threading, "Thread", FailThread)
+    monkeypatch.setattr(exam_test, "_Thread", FailThread)
 
     assert exam_test.start_exam_preflight() is None
     assert exam_test._running is False

@@ -13,6 +13,8 @@ import { useInterviewStore } from '@/stores/configStore'
 import { useShortcutsStore } from '@/stores/shortcutsStore'
 import { useUiPrefsStore } from '@/stores/uiPrefsStore'
 
+const CANCEL_SETTLE_FALLBACK_MS = 1200
+
 type FocusTabPane = {
   key: string
   label: string
@@ -70,6 +72,14 @@ export default function InterviewOverlay() {
   const [liveFocusQaId, setLiveFocusQaId] = useState<string | null>(null)
   const busyActionRef = useRef<string | null>(null)
   const pinnedFocusTabsByQaIdRef = useRef<Record<string, boolean>>({})
+  const cancelSettleTimerRef = useRef<number | null>(null)
+
+  useEffect(() => () => {
+    if (cancelSettleTimerRef.current !== null) {
+      window.clearTimeout(cancelSettleTimerRef.current)
+      cancelSettleTimerRef.current = null
+    }
+  }, [])
 
   // The overlay is a standalone entry point (it does not mount App's
   // useAppBootstrap hook), so it must hydrate config itself. Without this,
@@ -275,8 +285,24 @@ export default function InterviewOverlay() {
         setReviewQaId(null)
         setToastMessage('已提交截图审题')
       } else if (action === 'cancel') {
-        await api.cancelAsk()
-        setToastMessage('已取消生成')
+        const pendingIds = [...useInterviewStore.getState().streamingIds]
+        try {
+          await api.cancelAsk()
+          setToastMessage('已取消生成')
+        } catch (error) {
+          setToastMessage(getErrorMessage(error, '取消生成失败'))
+        }
+        if (pendingIds.length > 0) {
+          if (cancelSettleTimerRef.current !== null) {
+            window.clearTimeout(cancelSettleTimerRef.current)
+          }
+          cancelSettleTimerRef.current = window.setTimeout(() => {
+            cancelSettleTimerRef.current = null
+            const store = useInterviewStore.getState()
+            const stillStreaming = store.streamingIds.filter((id) => pendingIds.includes(id))
+            for (const id of stillStreaming) store.cancelAnswer(id)
+          }, CANCEL_SETTLE_FALLBACK_MS)
+        }
       } else if (action === 'clear') {
         await api.clear()
         clearSession()
