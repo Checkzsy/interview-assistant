@@ -30,10 +30,7 @@ function manualChunks(id: string) {
     return 'markdown-core'
   }
 
-  if (
-    id.includes('@dnd-kit')
-    || id.includes('@tanstack/react-table')
-  ) {
+  if (id.includes('@dnd-kit')) {
     return 'workspace-heavy'
   }
 
