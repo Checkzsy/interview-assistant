@@ -1,7 +1,12 @@
 """
 为 review 模块生成测试数据
 """
+import sys
 import time
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent.parent))
+
 from services.storage import review
 
 

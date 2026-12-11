@@ -1,0 +1,29 @@
+"""CI 清单守护：后端测试文件必须显式出现在 ci.yml 的执行清单中。
+
+`ci.yml` 的 backend job 使用显式文件清单而不是 `pytest tests`，历史上多次出现
+新测试文件本地通过、CI 从未执行的情况。本测试把清单与 `backend/tests/` 绑定。
+"""
+
+import re
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+CI_YML = ROOT / ".github" / "workflows" / "ci.yml"
+TESTS_DIR = Path(__file__).resolve().parent
+
+
+def _ci_test_files() -> set[str]:
+    text = CI_YML.read_text(encoding="utf-8")
+    return set(re.findall(r"tests/(test_[A-Za-z0-9_]+\.py)", text))
+
+
+def test_every_backend_test_file_runs_in_ci():
+    listed = _ci_test_files()
+    missing = sorted(path.name for path in TESTS_DIR.glob("test_*.py") if path.name not in listed)
+    assert listed, "ci.yml 中未解析到任何后端测试文件"
+    assert missing == [], f"以下测试文件未加入 ci.yml: {missing}"
+
+
+def test_ci_list_only_references_existing_files():
+    missing = sorted(name for name in _ci_test_files() if not (TESTS_DIR / name).exists())
+    assert missing == [], f"ci.yml 引用了不存在的测试文件: {missing}"
