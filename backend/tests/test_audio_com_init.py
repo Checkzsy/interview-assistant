@@ -58,7 +58,12 @@ def test_com_init_skipped_off_windows(monkeypatch):
 
 
 def test_loopback_enumeration_initializes_com(monkeypatch):
+    import pytest
+
     from services import audio
+
+    if not getattr(audio, "_HAS_SC", False):
+        pytest.skip("soundcard 不可用（Linux CI 无音频后端）")
 
     calls: list[int] = []
     monkeypatch.setattr(audio, "ctypes", _fake_ctypes(calls))
