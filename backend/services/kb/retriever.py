@@ -13,17 +13,19 @@ from typing import Optional
 from core.config import get_config
 from core.logger import get_logger
 
-from ._tokenize import cjk_bigram_query_tokens
+from ._tokenize import _is_cjk, cjk_bigram_query_tokens
 from .indexer import _get_store
 from .types import KBHit
 
 _log = get_logger(__name__)
 
-_NOISE_WORDS = (
+_CJK_NOISE_WORDS = (
     "嗯", "呃", "那个", "然后", "就是", "啊", "吧", "呢", "的话",
-    "em", "uh", "um",
 )
+_ENGLISH_NOISE_WORDS = ("em", "uh", "um")
 _MAX_QUERY_CHARS = 128
+_MAX_CHUNKS_PER_DOC = 2
+_SEMANTIC_SLOTS = threading.BoundedSemaphore(2)
 
 
 def reset() -> None:
@@ -53,6 +55,7 @@ def _semantic_search(query: str, k: int) -> list[KBHit]:
         store = _get_store()
         rows = store.semantic_search_by_vector(vectors[0], limit=k)
         hits: list[KBHit] = []
+        focus = _focus_terms(query)
         for r in rows:
             hits.append(
                 KBHit(
@@ -62,6 +65,7 @@ def _semantic_search(query: str, k: int) -> list[KBHit]:
                     score=float(r.get("score") or 0.0),
                     page=r.get("page"),
                     origin=r.get("origin") or "text",
+                    focus=focus,
                 )
             )
         return hits
@@ -70,13 +74,43 @@ def _semantic_search(query: str, k: int) -> list[KBHit]:
         return []
 
 
+def _semantic_search_bounded(query: str, k: int, deadline_ms: int) -> list[KBHit]:
+    """在 deadline 内跑语义检索；超时丢弃该通道，不阻塞词法结果。
+
+    端点挂死时预算只能让调用方脱身，线程会继续跑；用两个槽位限制这类遗留线程，
+    槽位满时直接跳过语义通道。
+    """
+    slots = _SEMANTIC_SLOTS
+    if not slots.acquire(blocking=False):
+        _log.info("kb semantic skipped: all slots busy q=%r", query)
+        return []
+    result: list[KBHit] = []
+    done = threading.Event()
+
+    def _runner() -> None:
+        try:
+            result.extend(_semantic_search(query, k))
+        except Exception as exc:  # pragma: no cover - defensive degradation
+            _log.warning("kb semantic search failed q=%r: %s", query, exc)
+        finally:
+            done.set()
+            slots.release()
+
+    thread = threading.Thread(target=_runner, name="kb-semantic", daemon=True)
+    thread.start()
+    if not done.wait(max(0.0, deadline_ms / 1000.0)):
+        _log.info("kb semantic timeout q=%r deadline=%dms", query, deadline_ms)
+        return []
+    return result
+
+
 def _rrf_fuse(lists: list[list[KBHit]], k: int, constant: int = 60) -> list[KBHit]:
     """Reciprocal Rank Fusion：按文档在每路结果中的排名打分后合并去重。"""
-    scores: dict[tuple[str, str], float] = {}
-    by_key: dict[tuple[str, str], KBHit] = {}
+    scores: dict[tuple[str, str, str], float] = {}
+    by_key: dict[tuple[str, str, str], KBHit] = {}
     for hits in lists:
         for rank, hit in enumerate(hits):
-            key = (hit.path, hit.section_path)
+            key = (hit.path, hit.section_path, hit.text)
             by_key[key] = hit
             scores[key] = scores.get(key, 0.0) + 1.0 / (constant + rank + 1)
     ordered = sorted(by_key.items(), key=lambda item: scores[item[0]], reverse=True)
@@ -84,15 +118,29 @@ def _rrf_fuse(lists: list[list[KBHit]], k: int, constant: int = 60) -> list[KBHi
 
 
 def _normalize_query(query: str) -> str:
+    """清理 ASR 噪声，截断超长查询。"""
     q = (query or "").strip()
     if not q:
         return ""
-    for w in _NOISE_WORDS:
+    for w in _CJK_NOISE_WORDS:
         q = q.replace(w, " ")
+    for w in _ENGLISH_NOISE_WORDS:
+        q = re.sub(
+            rf"(?<![A-Za-z0-9_]){re.escape(w)}(?![A-Za-z0-9_])",
+            " ",
+            q,
+            flags=re.IGNORECASE | re.ASCII,
+        )
     q = re.sub(r"\s+", " ", q).strip()
     if len(q) > _MAX_QUERY_CHARS:
         q = q[:_MAX_QUERY_CHARS]
     return q
+
+
+def _focus_terms(query: str) -> str:
+    """把查询拆成可在原文中直接定位的词（CJK bigram + 非 CJK 词）。"""
+    q = _normalize_query(query)
+    return " ".join(cjk_bigram_query_tokens(q)) or q
 
 
 def _should_early_return_asr(q: str, min_chars: int) -> bool:
@@ -110,6 +158,8 @@ def _build_fts_expr(q: str) -> str:
     top_k 截断后效果更稳定。
 
     用 ``"..."`` 包住每个 token 避免 ``-`` / ``OR`` / ``NEAR`` 被当成运算符。
+    单个 CJK 字无法命中 bigram 索引，改用 FTS5 前缀查询 ``"字"*``；这只是前缀召回，
+    只能覆盖以该字开头的词，不是全文单字扫描。
     """
     toks = cjk_bigram_query_tokens(q)
     if not toks:
@@ -121,10 +171,27 @@ def _build_fts_expr(q: str) -> str:
             continue
         # FTS5 不允许把纯标点/数字当成 phrase 主体, 但 unicode61 会把非字母数字当分隔符,
         # 这里再过一遍去除只剩标点的 token。
-        if not any(ch.isalnum() or ord(ch) > 127 for ch in s):
+        if not any(ch.isalnum() or _is_cjk(ch) for ch in s):
             continue
-        safe.append(f'"{s}"')
+        if len(s) == 1 and _is_cjk(s):
+            safe.append(f'"{s}"*')
+        else:
+            safe.append(f'"{s}"')
     return " OR ".join(safe)
+
+
+def _diversify_by_doc(hits: list[KBHit], k: int) -> list[KBHit]:
+    """按分数顺序优先选每文档前 ``_MAX_CHUNKS_PER_DOC`` 块，不足 k 时再按原序补齐。"""
+    selected: list[KBHit] = []
+    remaining: list[KBHit] = []
+    per_doc: dict[str, int] = {}
+    for hit in hits:
+        if per_doc.get(hit.path, 0) >= _MAX_CHUNKS_PER_DOC:
+            remaining.append(hit)
+            continue
+        selected.append(hit)
+        per_doc[hit.path] = per_doc.get(hit.path, 0) + 1
+    return (selected + remaining)[:k]
 
 
 def retrieve(
@@ -140,6 +207,8 @@ def retrieve(
     ``force=True`` 时跳过 ``kb_enabled`` / ``kb_trigger_modes`` 这两道开关;
     专给手动测试面板 (`/api/kb/search`) 用 —— 用户既然在 Drawer 里点了搜索,
     就不该被「主流程总开关」拦住。pipeline 默认 ``force=False``,行为不变。
+
+    ``kb_min_score`` 是绝对分数阈值，默认 0 表示不过滤；语料变化后需要重新标定。
     """
     cfg = get_config()
     if not force:
@@ -160,25 +229,26 @@ def retrieve(
     if not fts_expr:
         return []
 
-    try:
-        store = _get_store()
-    except Exception as e:  # pragma: no cover
-        _log.warning("kb retriever 拿 store 失败: %s", e)
-        return []
-
-    try:
-        conn = store.open_connection()
-    except Exception as e:  # pragma: no cover
-        _log.warning("kb retriever 开连接失败: %s", e)
-        return []
-
     hit_rows: list[dict] = []
     error: dict = {}
     done = threading.Event()
+    abandoned = threading.Event()
+    conns: list = []
+    candidate_limit = min(40, max(k * 4, 12))
 
     def _runner() -> None:
+        # store 初始化（含旧库 tokenizer 迁移）放在看门狗线程里，首次检索不会被
+        # 整库重写拖过 deadline；迁移本身继续在后台完成。
         try:
-            rows = store.fts_search(fts_expr, limit=k, interrupt_connection=conn)
+            store = _get_store()
+            conn = store.open_connection()
+            conns.append(conn)
+            if abandoned.is_set():
+                conn.close()
+                return
+            rows = store.fts_search(
+                fts_expr, limit=candidate_limit, interrupt_connection=conn
+            )
             hit_rows.extend(rows)
         except Exception as e:
             error["e"] = str(e)
@@ -189,28 +259,32 @@ def retrieve(
     t.start()
     t0 = time.monotonic()
     if not done.wait(max(0.0, deadline_ms / 1000.0)):
-        try:
-            conn.interrupt()
-        except Exception:
-            pass
+        abandoned.set()
+        for conn in list(conns):
+            try:
+                conn.interrupt()
+            except Exception:
+                pass
         done.wait(0.05)
     elapsed_ms = int((time.monotonic() - t0) * 1000)
-    try:
-        conn.close()
-    except Exception:
-        pass
+    for conn in list(conns):
+        try:
+            conn.close()
+        except Exception:
+            pass
 
     if error:
         _log.warning("kb retrieve error q=%r: %s", q, error.get("e"))
 
     hits: list[KBHit] = []
     timed_out = not hit_rows and elapsed_ms >= deadline_ms
+    min_score = float(getattr(cfg, "kb_min_score", 0.0))
 
     if hit_rows:
-        min_score = float(getattr(cfg, "kb_min_score", 0.0))
+        focus = _focus_terms(q)
         for r in hit_rows:
             raw_score = float(r.get("score") or 0.0)
-            # SQLite FTS5 bm25() 返回非正数，越接近 0 越相关；翻成正分给上层。
+            # SQLite FTS5 bm25() 返回非正数，越负越相关；翻正后越大越相关。
             pos = -raw_score if raw_score < 0 else raw_score
             if min_score > 0 and pos < min_score:
                 continue
@@ -222,17 +296,29 @@ def retrieve(
                     score=pos,
                     page=r.get("page"),
                     origin=r.get("origin") or "text",
+                    focus=focus,
                 )
             )
+        hits = _diversify_by_doc(hits, k)
 
     semantic_enabled = bool(getattr(cfg, "kb_semantic_enabled", False))
     if semantic_enabled:
         try:
-            semantic_hits = _semantic_search(q, int(getattr(cfg, "kb_semantic_top_k", 4) or 4))
+            semantic_deadline_ms = int(
+                getattr(cfg, "kb_semantic_deadline_ms", 200) or 200
+            )
+            semantic_hits = _semantic_search_bounded(
+                q,
+                int(getattr(cfg, "kb_semantic_top_k", 4) or 4),
+                semantic_deadline_ms,
+            )
+            if min_score > 0:
+                semantic_hits = [h for h in semantic_hits if h.score >= min_score]
             if semantic_hits:
-                hits = _rrf_fuse([hits, semantic_hits], k)
+                hits = _rrf_fuse([hits, semantic_hits], len(hits) + len(semantic_hits))
         except Exception as exc:  # pragma: no cover - defensive degradation
             _log.warning("kb semantic search degraded q=%r: %s", q, exc)
+    hits = _diversify_by_doc(hits, k)
 
     if timed_out:
         _log.info(

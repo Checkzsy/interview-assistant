@@ -4,7 +4,7 @@
 - GET  /api/kb/docs           已索引文档列表
 - POST /api/kb/search         手动检索 (知识库面板用)
 - GET  /api/kb/hits/recent    最近一段时间的命中历史
-- POST /api/kb/upload         上传单个文件 (.md/.txt/.docx/.pdf 等),自动 reindex
+- POST /api/kb/upload         上传单个文件 (.md/.docx/.pdf),自动 reindex
 - POST /api/kb/reindex        强制全量重建索引
 - DELETE /api/kb/docs?path=   删除指定文档及其索引
 
@@ -26,6 +26,8 @@ from services.kb.recent_hits import global_recent_hits
 
 router = APIRouter()
 
+UPLOAD_ALLOWED_EXTENSIONS = {".md", ".docx", ".pdf"}
+
 
 def _dep_ok(mod: str) -> bool:
     try:
@@ -35,9 +37,9 @@ def _dep_ok(mod: str) -> bool:
         return False
 
 
-async def _run_kb_low_priority(fn, *args):
+async def _run_kb_low_priority(fn, *args, **kwargs):
     try:
-        return await run_low_priority(fn, *args)
+        return await run_low_priority(fn, *args, **kwargs)
     except ResourceLaneBusyError as e:
         raise HTTPException(status_code=429, detail="后台低优先级队列繁忙，请稍后重试") from e
 
@@ -45,7 +47,14 @@ async def _run_kb_low_priority(fn, *args):
 class SearchReq(BaseModel):
     query: str
     k: int = Field(default=4, ge=1, le=20)
-    min_score: float = Field(default=0.0, ge=0.0)
+    min_score: float = Field(
+        default=0.0,
+        ge=0.0,
+        description=(
+            "绝对分数阈值（词法通道为 BM25 翻正后的分数，语义通道为余弦相似度）；"
+            ">0 时两路各自过滤，0 表示不过滤"
+        ),
+    )
     deadline_ms: Optional[int] = Field(default=None, ge=10, le=5000)
 
 
@@ -153,7 +162,10 @@ def _safe_rel_path(subdir: str, filename: str, allowed_exts: set[str]) -> Path:
             detail="不支持 .doc, 请在 Word 中另存为 .docx 后再上传。",
         )
     if ext not in allowed_exts:
-        raise HTTPException(status_code=415, detail=f"扩展名 {ext} 不在白名单内")
+        raise HTTPException(
+            status_code=415,
+            detail=f"不支持的文件类型 {ext}，仅支持 .md / .docx / .pdf 文件。",
+        )
     return rel
 
 
@@ -163,8 +175,7 @@ async def kb_upload(
     subdir: str = Form(default=""),
 ) -> dict:
     cfg = get_config()
-    allowed = {e.lower() for e in (getattr(cfg, "kb_file_extensions", []) or [])}
-    rel = _safe_rel_path(subdir, file.filename or "", allowed)
+    rel = _safe_rel_path(subdir, file.filename or "", UPLOAD_ALLOWED_EXTENSIONS)
 
     max_bytes = int(getattr(cfg, "kb_max_upload_bytes", 20 * 1024 * 1024) or 0)
     content = await file.read(max_bytes + 1)
@@ -191,7 +202,8 @@ class ReindexReq(BaseModel):
 
 @router.post("/kb/reindex")
 async def kb_reindex(req: Optional[ReindexReq] = None) -> dict:
-    info = await _run_kb_low_priority(indexer.reindex)
+    force = bool(req.force) if req else False
+    info = await _run_kb_low_priority(indexer.reindex, force=force)
     return info
 
 

@@ -1,6 +1,7 @@
 """KB 数据契约：loader/chunker/retriever 之间传递的 dataclass。"""
 from __future__ import annotations
 
+import unicodedata
 from dataclasses import dataclass, field
 from typing import Literal, Optional
 
@@ -57,8 +58,52 @@ class KBHit:
     score: float
     page: Optional[int] = None
     origin: Origin = "text"
+    focus: str = ""
 
     def excerpt(self, max_chars: int) -> str:
         if len(self.text) <= max_chars:
             return self.text
-        return self.text[:max_chars].rstrip() + "…"
+        if self.focus:
+            positions = [self.text.find(term) for term in self.focus.split() if term]
+            position = min((pos for pos in positions if pos >= 0), default=-1)
+            if position < 0:
+                # focus 已 NFKC 归一化，原文可能含全角或兼容展开字符（如 `…` -> `...`），需映射回原文下标。
+                norm_parts: list[str] = []
+                norm_to_raw: list[int] = []
+                i = 0
+                n = len(self.text)
+                while i < n:
+                    j = i + 1
+                    while j < n and unicodedata.combining(self.text[j]):
+                        j += 1
+                    piece = unicodedata.normalize("NFKC", self.text[i:j])
+                    if piece:
+                        norm_parts.append(piece)
+                        norm_to_raw.extend([i] * len(piece))
+                    i = j
+                normalized_text = "".join(norm_parts)
+                norm_positions = [
+                    norm_to_raw[pos]
+                    for term in self.focus.split()
+                    if term
+                    and (pos := normalized_text.find(unicodedata.normalize("NFKC", term))) >= 0
+                ]
+                position = min(norm_positions, default=-1)
+            if position >= 0:
+                start = max(0, position - max_chars // 4)
+                end = min(len(self.text), start + max_chars)
+                # 不在组合字符簇中间截断：否则摘录会以孤立的声调符等开头/结尾。
+                while start > 0 and unicodedata.combining(self.text[start]):
+                    start -= 1
+                while end < len(self.text) and unicodedata.combining(self.text[end]):
+                    end += 1
+                excerpt = self.text[start:end]
+                if start > 0:
+                    excerpt = "…" + excerpt
+                if end < len(self.text):
+                    excerpt = excerpt + "…"
+                return excerpt
+        end = max_chars
+        while end < len(self.text) and unicodedata.combining(self.text[end]):
+            end += 1
+        return self.text[:end].rstrip() + "…"

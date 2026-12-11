@@ -10,6 +10,8 @@ SQLite FTS5 的 unicode61 tokenizer 把连续 CJK 文字当成一个 token, 导�
 """
 from __future__ import annotations
 
+import unicodedata
+
 
 def _is_cjk(ch: str) -> bool:
     if not ch:
@@ -25,9 +27,10 @@ def _is_cjk(ch: str) -> bool:
 
 
 def cjk_bigram_text(text: str) -> str:
-    """把文本里连续的 CJK 片段拆成 2-gram 并用空格分隔; 非 CJK 字符原样保留。"""
+    """NFKC 归一化后把连续 CJK 片段拆成 2-gram 并用空格分隔; 非 CJK 字符保留。"""
     if not text:
         return ""
+    text = unicodedata.normalize("NFKC", text)
     out: list[str] = []
     cjk_run: list[str] = []
 
@@ -56,6 +59,7 @@ def cjk_bigram_query_tokens(text: str) -> list[str]:
     """把查询串拆成 FTS5 可用的 token 列表: 非 CJK 段按空白切; CJK 段转成 bigrams。"""
     if not text:
         return []
+    text = unicodedata.normalize("NFKC", text)
     tokens: list[str] = []
     buf_non: list[str] = []
     buf_cjk: list[str] = []

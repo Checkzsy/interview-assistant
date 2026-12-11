@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import KbFilesPanel from './KbFilesPanel'
@@ -56,6 +56,41 @@ describe('KbFilesPanel', () => {
     window.confirm = vi.fn(() => true)
   })
 
+  it('shows only upload formats and the Markdown recommendation in the upload card', () => {
+    useKbStore.setState({ docs: [] })
+    renderPanel()
+
+    const input = document.querySelector('input[type="file"]') as HTMLInputElement
+    expect(input).toHaveAttribute('accept', '.md,.docx,.pdf')
+    const uploadCard = screen.getByRole('button', { name: /把笔记拖到这里/ })
+    expect(within(uploadCard).getByText('考虑到召回质量，优先建议使用md格式的文档上传知识库')).toBeVisible()
+    for (const extension of ['.md', '.docx', '.pdf']) {
+      expect(screen.getByText(extension)).toBeVisible()
+    }
+    expect(screen.queryByText('.txt')).not.toBeInTheDocument()
+    expect(screen.queryByText('.log')).not.toBeInTheDocument()
+    expect(screen.getByText('· 不支持 .doc')).toBeVisible()
+  })
+
+  it('keeps the Markdown recommendation visible when documents exist', () => {
+    renderPanel()
+
+    expect(screen.getByText('考虑到召回质量，优先建议使用md格式的文档上传知识库')).toBeVisible()
+  })
+
+  it.each(['.txt', '.log'])('rejects dropped %s files before uploading', async (extension) => {
+    useKbStore.setState({ docs: [] })
+    renderPanel()
+    const file = new File(['plain text'], `notes${extension}`, { type: 'text/plain' })
+
+    fireEvent.drop(screen.getByRole('button', { name: /把笔记拖到这里/ }), {
+      dataTransfer: { files: [file] },
+    })
+
+    expect(await screen.findByText(`不支持的文件类型: notes${extension}`)).toBeVisible()
+    expect(apiMock.kbUpload).not.toHaveBeenCalled()
+  })
+
   it('ignores duplicate file selections while an upload is pending', async () => {
     const upload = deferred<{ path: string; size: number }>()
     apiMock.kbUpload.mockReturnValueOnce(upload.promise)
@@ -86,6 +121,7 @@ describe('KbFilesPanel', () => {
     fireEvent.click(button)
 
     expect(apiMock.kbReindex).toHaveBeenCalledTimes(1)
+    expect(apiMock.kbReindex).toHaveBeenCalledWith(true)
     expect(button).toBeDisabled()
 
     await act(async () => {

@@ -108,3 +108,18 @@ def test_replace_chunks_clears_old_embeddings(tmp_path, monkeypatch):
     store.replace_chunks(doc_id, [Chunk(section_path="a.md", text="v2", ord=0)])
 
     assert store.load_embeddings([old_id]) == {}
+
+
+def test_replace_chunks_preserves_embedding_for_unchanged_text(tmp_path, monkeypatch):
+    store = _make_store(tmp_path, monkeypatch)
+    from services.kb.types import Chunk
+
+    doc_id = store.upsert_doc("a.md", mtime=1, size=1, loader="test", title=None)
+    store.replace_chunks(doc_id, [Chunk(section_path="a.md", text="same", ord=0)])
+    old_id = store.get_chunk_rows(doc_id)[0]["id"]
+    store.save_embeddings({old_id: [1.0, 2.0]})
+
+    store.replace_chunks(doc_id, [Chunk(section_path="a.md", text="same", ord=0)])
+
+    new_id = store.get_chunk_rows(doc_id)[0]["id"]
+    assert store.load_embeddings([new_id]) == {new_id: [1.0, 2.0]}

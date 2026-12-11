@@ -121,3 +121,378 @@ def test_deadline_enforced(setup_retriever, monkeypatch):
     assert hits == []
     # 允许 watchdog 再等 50ms 让子线程退出 + 一点调度延迟
     assert elapsed_ms < 250, f"deadline 超时保护失效, 实际 {elapsed_ms:.0f}ms"
+
+
+@pytest.mark.parametrize(
+    ("query", "expected"),
+    [
+        ("memory 泄漏", "memory 泄漏"),
+        ("um memory", "memory"),
+        ("number", "number"),
+        ("semaphore", "semaphore"),
+        ("enum", "enum"),
+        ("嗯 em uh um Redis", "Redis"),
+        ("UM memory", "memory"),
+        ("em_value um2", "em_value um2"),
+    ],
+)
+def test_normalize_query_preserves_english_words(query, expected):
+    from services.kb.retriever import _normalize_query
+
+    assert _normalize_query(query) == expected
+
+
+@pytest.fixture
+def retriever_store(tmp_path, monkeypatch):
+    from core.config import get_config
+    from services.kb import retriever
+    from services.kb.store import KBStore
+
+    store = KBStore(str(tmp_path / "kb.sqlite"))
+    store.init_schema()
+    cfg = get_config()
+    monkeypatch.setattr(cfg, "kb_enabled", True)
+    monkeypatch.setattr(cfg, "kb_trigger_modes", ["manual_text"])
+    monkeypatch.setattr(cfg, "kb_min_score", 0.0)
+    monkeypatch.setattr(cfg, "kb_semantic_enabled", False)
+    monkeypatch.setattr(retriever, "_get_store", lambda: store)
+    yield retriever, store
+    store.close()
+
+
+def _add_doc(store, path, texts):
+    from services.kb.types import Chunk
+
+    doc_id = store.upsert_doc(path, 1.0, 1, "markdown", None)
+    store.replace_chunks(
+        doc_id,
+        [Chunk(section_path="", text=text, ord=order) for order, text in enumerate(texts)],
+    )
+
+
+@pytest.mark.parametrize("word", ["memory", "number", "semaphore", "enum"])
+def test_english_words_retrieve_from_real_store(retriever_store, word):
+    retriever, store = retriever_store
+    _add_doc(store, "english.md", [word])
+    hits = retriever.retrieve(word, deadline_ms=500)
+    assert [hit.text for hit in hits] == [word]
+    assert hits[0].focus == word
+
+
+def test_single_cjk_fts_prefix_expression():
+    from services.kb.retriever import _build_fts_expr
+
+    assert _build_fts_expr("快") == '"快"*'
+    assert _build_fts_expr("快 RDB 快照 7") == '"快"* OR "RDB" OR "快照" OR "7"'
+    assert _build_fts_expr('a"b') == '"a""b"'
+
+
+def test_single_cjk_prefix_hits_real_store(retriever_store):
+    retriever, store = retriever_store
+    _add_doc(store, "snapshot.md", ["RDB 快照持久化"])
+    _add_doc(store, "tail.md", ["愉快"])
+    _add_doc(store, "other.md", ["AOF 追加日志"])
+    hits = retriever.retrieve("快", deadline_ms=500)
+    assert [hit.path for hit in hits] == ["snapshot.md"]
+    assert [hit.path for hit in retriever.retrieve("快照", deadline_ms=500)] == ["snapshot.md"]
+    assert [hit.path for hit in retriever.retrieve("AOF", deadline_ms=500)] == ["other.md"]
+
+
+@pytest.mark.parametrize(
+    ("body", "query"),
+    [("Redis 快照", "Ｒｅｄｉｓ"), ("Ｒｅｄｉｓ 快照", "Redis")],
+)
+def test_fullwidth_queries_and_indexed_text(retriever_store, body, query):
+    retriever, store = retriever_store
+    _add_doc(store, "redis.md", [body])
+    assert [hit.text for hit in retriever.retrieve(query, deadline_ms=500)] == [body]
+
+
+def test_fts_equal_scores_have_deterministic_order(retriever_store):
+    _, store = retriever_store
+    _add_doc(store, "z.md", ["Redis", "Redis"])
+    _add_doc(store, "a.md", ["Redis", "Redis"])
+    doc_id = store.get_doc("a.md")["id"]
+    with store.open_connection() as conn:
+        conn.execute("UPDATE kb_chunk SET ord=1-ord WHERE doc_id=?", (doc_id,))
+        conn.execute(
+            "UPDATE kb_chunk SET section_path='first' WHERE doc_id=? AND ord=0",
+            (doc_id,),
+        )
+    hits = store.fts_search('"Redis"', limit=3)
+    assert [hit["path"] for hit in hits] == ["a.md", "a.md", "z.md"]
+    assert hits[0]["section_path"] == "first"
+    assert len({hit["score"] for hit in hits}) == 1
+
+
+@pytest.fixture
+def lexical_candidates(retriever_store, monkeypatch):
+    retriever, store = retriever_store
+
+    def configure(paths):
+        rows = [
+            {
+                "path": path,
+                "section_path": str(order),
+                "text": "Redis",
+                "score": -(100 - order),
+            }
+            for order, path in enumerate(paths)
+        ]
+        limits = []
+
+        def search(query, limit, **kwargs):
+            limits.append(limit)
+            return rows[:limit]
+
+        monkeypatch.setattr(store, "fts_search", search)
+        return retriever, limits
+
+    return configure
+
+
+def test_diversity_keeps_two_per_doc_when_enough_docs(lexical_candidates):
+    retriever, limits = lexical_candidates(["a.md"] * 6 + ["b.md"] * 2)
+    hits = retriever.retrieve("Redis", k=4, deadline_ms=500)
+    assert [hit.path for hit in hits] == ["a.md", "a.md", "b.md", "b.md"]
+    assert [hit.score for hit in hits] == [100, 99, 94, 93]
+    assert limits == [16]
+
+
+def test_diversity_backfills_after_covering_other_doc(lexical_candidates):
+    retriever, _ = lexical_candidates(["a.md"] * 6 + ["b.md"])
+    hits = retriever.retrieve("Redis", k=4, deadline_ms=500)
+    assert [hit.path for hit in hits] == ["a.md", "a.md", "b.md", "a.md"]
+    assert [hit.section_path for hit in hits] == ["0", "1", "6", "2"]
+
+
+def test_diversity_backfills_single_doc(lexical_candidates):
+    retriever, _ = lexical_candidates(["a.md"] * 6)
+    hits = retriever.retrieve("Redis", k=4, deadline_ms=500)
+    assert [hit.section_path for hit in hits] == ["0", "1", "2", "3"]
+
+
+@pytest.mark.parametrize(("count", "limit"), [(1, 12), (4, 16), (20, 40)])
+def test_lexical_candidate_limit_is_bounded(lexical_candidates, count, limit):
+    retriever, limits = lexical_candidates(["a.md"] * 6)
+    hits = retriever.retrieve("Redis", k=count, deadline_ms=500)
+    assert limits == [limit]
+    assert len(hits) == min(count, 6)
+
+
+def test_rrf_final_results_apply_diversity(retriever_store, monkeypatch):
+    from core.config import get_config
+    from services.kb.types import KBHit
+
+    retriever, _ = retriever_store
+    semantic_hits = [
+        KBHit(path=path, section_path=str(order), text="Redis", score=0.9)
+        for order, path in enumerate(["a.md"] * 6 + ["b.md"] * 2)
+    ]
+    monkeypatch.setattr(get_config(), "kb_semantic_enabled", True)
+    monkeypatch.setattr(retriever, "_semantic_search", lambda query, count: semantic_hits)
+    hits = retriever.retrieve("Redis", k=4, deadline_ms=500)
+    assert [hit.path for hit in hits] == ["a.md", "a.md", "b.md", "b.md"]
+    assert all(hit.score == 0.9 for hit in hits)
+
+
+def test_rrf_overlapping_candidates_keep_cross_doc_coverage(lexical_candidates, monkeypatch):
+    from core.config import get_config
+    from services.kb.types import KBHit
+
+    retriever, _ = lexical_candidates(["a.md"] * 6 + ["b.md"] * 2)
+    semantic_hits = [
+        KBHit(path=path, section_path=str(order), text="Redis", score=0.9)
+        for order, path in enumerate(["a.md"] * 6 + ["b.md"] * 2)
+    ]
+    monkeypatch.setattr(get_config(), "kb_semantic_enabled", True)
+    monkeypatch.setattr(retriever, "_semantic_search", lambda query, count: semantic_hits)
+    hits = retriever.retrieve("Redis", k=4, deadline_ms=500)
+    assert [hit.path for hit in hits] == ["a.md", "a.md", "b.md", "b.md"]
+    assert len({(hit.path, hit.section_path) for hit in hits}) == 4
+
+
+def test_semantic_hit_receives_normalized_focus(retriever_store, monkeypatch):
+    from core.config import get_config
+    from services.llm import streaming
+    from services.kb.embeddings import OpenAICompatibleEmbedder
+
+    retriever, store = retriever_store
+    _add_doc(store, "memory.md", ["甲" * 700 + "memory" + "乙" * 94])
+    chunk = store.get_chunk_rows(store.get_doc("memory.md")["id"])[0]
+    store.save_embeddings({chunk["id"]: [1.0, 0.0]})
+    monkeypatch.setattr(get_config(), "kb_semantic_model", "test-model")
+    monkeypatch.setattr(streaming, "get_client_for_model", lambda model: object())
+    monkeypatch.setattr(OpenAICompatibleEmbedder, "embed_texts", lambda self, texts: [[1.0, 0.0]])
+    hits = retriever._semantic_search("um memory", 4)
+    assert len(hits) == 1
+    assert hits[0].focus == "memory"
+    assert "memory" in hits[0].excerpt(300)
+
+
+def test_absolute_min_score_keeps_existing_filter(retriever_store, monkeypatch):
+    from core.config import get_config
+
+    retriever, store = retriever_store
+    _add_doc(store, "redis.md", ["Redis"])
+    hits = retriever.retrieve("Redis", deadline_ms=500)
+    assert hits
+    monkeypatch.setattr(get_config(), "kb_min_score", hits[0].score * 2)
+    assert retriever.retrieve("Redis", deadline_ms=500) == []
+
+
+def test_excerpt_focus_finds_late_keyword():
+    from services.kb.types import KBHit
+
+    text = "甲" * 700 + "关键词" + "乙" * 97
+    hit = KBHit(path="a.md", section_path="", text=text, score=1.0, focus="缺失 关键词")
+    excerpt = hit.excerpt(300)
+    assert "关键词" in excerpt
+    assert excerpt.startswith("…" + "甲" * 75 + "关键词")
+    assert excerpt.endswith("乙" * 97)
+
+
+@pytest.mark.parametrize("focus", ["", "   ", "缺失"])
+def test_excerpt_without_matching_focus_keeps_head(focus):
+    from services.kb.types import KBHit
+
+    text = "甲" * 700 + "关键词" + "乙" * 97
+    hit = KBHit(path="a.md", section_path="", text=text, score=1.0, focus=focus)
+    assert hit.excerpt(300) == "甲" * 300 + "…"
+
+
+def test_excerpt_focus_matches_fullwidth_source_text():
+    from services.kb.types import KBHit
+
+    text = "甲" * 700 + "Ｒｅｄｉｓ 快照" + "乙" * 50
+    hit = KBHit(path="a.md", section_path="", text=text, score=1.0, focus="Redis 快照")
+    excerpt = hit.excerpt(300)
+    assert "Ｒｅｄｉｓ 快照" in excerpt
+    assert excerpt != "甲" * 300 + "…"
+
+
+def test_excerpt_focus_maps_nfkc_offset_across_width_changes():
+    from services.kb.types import KBHit
+
+    # 40 个 `…` 在 NFKC 后会展开为 120 个 `.`，直接用归一化下标会越过 `Ｒｅｄｉｓ`
+    text = "…" * 40 + "Ｒｅｄｉｓ" + "A" * 200
+    hit = KBHit(path="a.md", section_path="", text=text, score=1.0, focus="Redis")
+    excerpt = hit.excerpt(60)
+    assert "Ｒｅｄｉｓ" in excerpt
+
+
+def test_excerpt_focus_uses_earliest_occurrence_and_marks_both_sides():
+    from services.kb.types import KBHit
+
+    text = "甲" * 100 + "first" + "乙" * 500 + "later" + "丙" * 100
+    hit = KBHit(path="a.md", section_path="", text=text, score=1.0, focus="later first")
+    excerpt = hit.excerpt(100)
+    assert excerpt == "…" + "甲" * 25 + "first" + "乙" * 70 + "…"
+
+
+@pytest.mark.parametrize("focus", ["", "关键词"])
+def test_short_excerpt_has_no_ellipsis(focus):
+    from services.kb.types import KBHit
+
+    hit = KBHit(path="a.md", section_path="", text="短文关键词", score=1.0, focus=focus)
+    assert hit.excerpt(300) == "短文关键词"
+
+
+def test_semantic_hits_respect_min_score(setup_retriever, monkeypatch):
+    from core.config import get_config
+    from services.kb import retriever as retriever_mod
+    from services.kb.types import KBHit
+
+    cfg = get_config()
+    monkeypatch.setattr(cfg, "kb_semantic_enabled", True, raising=False)
+    monkeypatch.setattr(cfg, "kb_min_score", 0.5, raising=False)
+    monkeypatch.setattr(
+        retriever_mod,
+        "_semantic_search",
+        lambda q, k: [
+            KBHit(path="sem.md", section_path="", text="RDB", score=0.4)
+        ],
+    )
+
+    hits = setup_retriever.retrieve("RDB 快照", k=3, deadline_ms=500)
+    assert all(h.path != "sem.md" for h in hits)
+
+
+def test_semantic_budget_times_out(setup_retriever, monkeypatch):
+    from core.config import get_config
+    from services.kb import retriever as retriever_mod
+    from services.kb.types import KBHit
+
+    cfg = get_config()
+    monkeypatch.setattr(cfg, "kb_semantic_enabled", True, raising=False)
+    monkeypatch.setattr(cfg, "kb_semantic_deadline_ms", 10, raising=False)
+
+    def slow(q, k):
+        time.sleep(0.5)
+        return [KBHit(path="sem.md", section_path="", text="RDB", score=0.9)]
+
+    monkeypatch.setattr(retriever_mod, "_semantic_search", slow)
+
+    started = time.monotonic()
+    hits = setup_retriever.retrieve("RDB 快照", k=3, deadline_ms=500)
+    elapsed = time.monotonic() - started
+    assert elapsed < 0.3
+    assert all(h.path != "sem.md" for h in hits)
+
+
+def test_rrf_keeps_distinct_chunks_in_same_section():
+    from services.kb import retriever as retriever_mod
+    from services.kb.types import KBHit
+
+    first = KBHit(path="a.md", section_path="s", text="第一块", score=0.9)
+    second = KBHit(path="a.md", section_path="s", text="第二块", score=0.8)
+    fused = retriever_mod._rrf_fuse([[first], [second]], k=2)
+    assert {hit.text for hit in fused} == {"第一块", "第二块"}
+
+
+def test_semantic_slots_skip_when_busy(monkeypatch):
+    import threading
+
+    from services.kb import retriever as retriever_mod
+
+    release = threading.Event()
+    monkeypatch.setattr(
+        retriever_mod, "_SEMANTIC_SLOTS", threading.BoundedSemaphore(1)
+    )
+    monkeypatch.setattr(
+        retriever_mod, "_semantic_search", lambda q, k: release.wait(1.0) or []
+    )
+
+    assert retriever_mod._semantic_search_bounded("Redis", 1, 10) == []
+    started = time.monotonic()
+    assert retriever_mod._semantic_search_bounded("Redis", 1, 10) == []
+    assert time.monotonic() - started < 0.05
+    release.set()
+
+
+def test_deadline_covers_slow_store_init(setup_retriever, monkeypatch):
+    """首次检索的 store 初始化/旧库迁移也必须受 deadline 约束，不能同步阻塞。"""
+    from services.kb import retriever as retriever_mod
+
+    def slow_get_store():
+        time.sleep(0.4)
+        raise RuntimeError("store init must not run on the caller thread")
+
+    monkeypatch.setattr(retriever_mod, "_get_store", slow_get_store)
+    t0 = time.monotonic()
+    hits = setup_retriever.retrieve("RDB", k=3, deadline_ms=50)
+    elapsed_ms = (time.monotonic() - t0) * 1000
+    assert hits == []
+    assert elapsed_ms < 250, f"store 初始化阻塞了检索, 实际 {elapsed_ms:.0f}ms"
+
+
+def test_excerpt_does_not_split_combining_cluster():
+    import unicodedata
+
+    from services.kb.types import KBHit
+
+    text = "é" * 400 + "needle"
+    hit = KBHit(path="a.md", section_path="", text=text, score=1.0, focus="needle")
+    for limit in range(30, 60):
+        body = hit.excerpt(limit).lstrip("…")
+        assert not unicodedata.combining(body[0]), f"limit={limit} 起点是孤立组合符"
