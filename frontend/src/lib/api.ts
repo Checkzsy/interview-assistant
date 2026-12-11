@@ -685,7 +685,11 @@ export const api = {
     }),
   kbHitsRecent: (limit = 50) =>
     request<{ items: KBRecentHit[] }>(`/api/kb/hits/recent?limit=${limit}`),
-  kbReindex: () => request<Record<string, unknown>>('/api/kb/reindex', { method: 'POST', body: '{}' }),
+  kbReindex: (force = false) =>
+    request<Record<string, unknown>>('/api/kb/reindex', {
+      method: 'POST',
+      body: JSON.stringify({ force }),
+    }),
   kbDelete: (path: string) =>
     request<{ ok: boolean }>(`/api/kb/docs?path=${encodeURIComponent(path)}`, { method: 'DELETE' }),
   kbUpload: async (file: File, subdir = ''): Promise<{ path: string; size: number }> => {

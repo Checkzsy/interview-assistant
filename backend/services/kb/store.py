@@ -21,6 +21,10 @@ from .types import Chunk
 
 _log = get_logger(__name__)
 
+# NFKC 两侧归一化改变了写入 FTS 的 token；旧库的 kb_fts 仍是旧 token，需要从
+# kb_chunk 原文一次性重写，记录在 SQLite PRAGMA user_version 中避免重复执行。
+_FTS_TOKENIZER_VERSION = 1
+
 _SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS kb_doc (
   id      INTEGER PRIMARY KEY,
@@ -82,6 +86,47 @@ class KBStore:
     def init_schema(self) -> None:
         with self._lock, self._connect() as conn:
             conn.executescript(_SCHEMA_SQL)
+            self._upgrade_fts_tokenizer(conn)
+
+    def _upgrade_fts_tokenizer(self, conn: sqlite3.Connection) -> None:
+        """把旧 tokenizer 写入的 kb_fts 从 kb_chunk 原文一次性重写。
+
+        只替换 kb_fts 行；kb_doc/kb_chunk/kb_attachment/kb_chunk_embedding 均不动，
+        chunk rowid 保持不变。已达到目标版本的库仅读一次 PRAGMA user_version 即返回。
+        """
+        version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+        if version >= _FTS_TOKENIZER_VERSION:
+            return
+
+        prev_isolation = conn.isolation_level
+        conn.isolation_level = None
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                version = int(conn.execute("PRAGMA user_version").fetchone()[0])
+                if version >= _FTS_TOKENIZER_VERSION:
+                    conn.execute("ROLLBACK")
+                    return
+                rows = conn.execute(
+                    "SELECT id, section_path, text FROM kb_chunk ORDER BY id"
+                ).fetchall()
+                if rows:
+                    _log.info("kb_fts tokenizer 升级: 重写 %s 个块索引", len(rows))
+                    conn.execute("DELETE FROM kb_fts")
+                    conn.executemany(
+                        "INSERT INTO kb_fts(rowid, chunk_text) VALUES(?, ?)",
+                        [
+                            (row["id"], _build_fts_text(row["section_path"] or "", row["text"]))
+                            for row in rows
+                        ],
+                    )
+                conn.execute(f"PRAGMA user_version = {_FTS_TOKENIZER_VERSION}")
+                conn.execute("COMMIT")
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+        finally:
+            conn.isolation_level = prev_isolation
 
     def list_tables(self) -> set[str]:
         with self._connect() as conn:
@@ -177,7 +222,11 @@ class KBStore:
         }
 
     def replace_chunks(self, doc_id: int, chunks: Iterable[Chunk]) -> None:
-        """事务内替换 doc 的所有 chunk, 同步写 kb_fts (含 bigram)。"""
+        """事务内替换 doc 的所有 chunk, 同步写 kb_fts (含 bigram)。
+
+        文本未变化的块沿用旧向量：重建索引时 embedding 服务可能不可用，
+        不能因为一次替换就把已有向量清空。
+        """
         chunks_list = list(chunks)
         with self._lock, self._connect() as conn:
             old_ids = [
@@ -186,7 +235,17 @@ class KBStore:
                     "SELECT id FROM kb_chunk WHERE doc_id=?", (doc_id,)
                 ).fetchall()
             ]
+            preserved: dict[tuple[str, int, str], str] = {}
             if old_ids:
+                for r in conn.execute(
+                    "SELECT c.section_path, c.ord, c.text, e.vector_json "
+                    "FROM kb_chunk c JOIN kb_chunk_embedding e ON e.chunk_id=c.id "
+                    "WHERE c.doc_id=?",
+                    (doc_id,),
+                ).fetchall():
+                    preserved[(r["section_path"] or "", int(r["ord"]), r["text"])] = (
+                        r["vector_json"]
+                    )
                 conn.executemany(
                     "DELETE FROM kb_fts WHERE rowid=?",
                     [(cid,) for cid in old_ids],
@@ -210,6 +269,15 @@ class KBStore:
                     "INSERT INTO kb_fts(rowid, chunk_text) VALUES(?, ?)",
                     (chunk_id, fts_text),
                 )
+                vector_json = preserved.get(
+                    (c.section_path or "", int(c.ord), c.text)
+                )
+                if vector_json is not None:
+                    conn.execute(
+                        "INSERT INTO kb_chunk_embedding(chunk_id, vector_json) "
+                        "VALUES(?, ?)",
+                        (chunk_id, vector_json),
+                    )
 
     def get_chunk_rows(self, doc_id: int) -> list[dict[str, Any]]:
         with self._connect() as conn:
@@ -322,7 +390,7 @@ class KBStore:
                 JOIN kb_chunk c ON c.id = kb_fts.rowid
                 JOIN kb_doc   d ON d.id = c.doc_id
                 WHERE kb_fts MATCH ?
-                ORDER BY score
+                ORDER BY score, d.path, c.ord
                 LIMIT ?
                 """,
                 (query, limit),

@@ -101,6 +101,31 @@ def test_upload_rejects_unknown_extension(app_client):
     assert r.status_code == 415
 
 
+@pytest.mark.parametrize("extension", [".txt", ".log"])
+def test_upload_rejects_index_only_extensions(app_client, monkeypatch, extension):
+    from core.config import get_config
+
+    monkeypatch.setattr(get_config(), "kb_file_extensions", [".md", ".txt", ".log", ".docx", ".pdf"])
+    r = app_client.post(
+        "/api/kb/upload",
+        files={"file": (f"notes{extension}", b"plain text", "text/plain")},
+    )
+    assert r.status_code == 415
+    assert ".md / .docx / .pdf" in r.json()["detail"]
+
+
+def test_upload_allows_md_independently_of_index_extensions(app_client, monkeypatch):
+    from core.config import get_config
+
+    monkeypatch.setattr(get_config(), "kb_file_extensions", [".txt", ".log"])
+    r = app_client.post(
+        "/api/kb/upload",
+        files={"file": ("notes.md", b"# Notes\n\nMarkdown content\n", "text/markdown")},
+    )
+    assert r.status_code == 200
+    assert r.json()["path"] == "notes.md"
+
+
 def test_upload_rejects_oversize(app_client, monkeypatch):
     from core.config import get_config
 
@@ -151,6 +176,25 @@ def test_reindex_endpoint_ok(app_client):
     assert r.status_code == 200
     body = r.json()
     assert "total_docs" in body
+
+
+def test_reindex_endpoint_forwards_force(app_client, monkeypatch):
+    from services.kb import indexer
+
+    calls: list[bool] = []
+
+    def fake_reindex(force=False):
+        calls.append(force)
+        return {"force": force}
+
+    monkeypatch.setattr(indexer, "reindex", fake_reindex)
+    r = app_client.post("/api/kb/reindex", json={"force": True})
+    assert r.status_code == 200
+    assert r.json()["force"] is True
+    r = app_client.post("/api/kb/reindex", json={})
+    assert r.status_code == 200
+    assert r.json()["force"] is False
+    assert calls == [True, False]
 
 
 def test_delete_doc_ok(app_client):

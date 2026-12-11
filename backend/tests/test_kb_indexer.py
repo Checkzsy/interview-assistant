@@ -95,6 +95,29 @@ def test_remove_file_drops_doc(setup_kb):
     assert indexer.list_docs() == []
 
 
+def test_reindex_force_reloads_unchanged_file(setup_kb, monkeypatch):
+    indexer, kb_dir, _ = setup_kb
+    (kb_dir / "a.md").write_text("# A\n\nt", encoding="utf-8")
+    indexer.reindex()
+
+    from services.kb.loaders import markdown as md_mod
+
+    calls = 0
+    orig_load = md_mod.MarkdownLoader.load
+
+    def counting_load(self, file_path, *, rel_path):
+        nonlocal calls
+        calls += 1
+        return orig_load(self, file_path, rel_path=rel_path)
+
+    monkeypatch.setattr(md_mod.MarkdownLoader, "load", counting_load)
+    assert indexer.reindex()["reindexed_files"] == 0
+    assert calls == 0
+    info = indexer.reindex(force=True)
+    assert info["reindexed_files"] == 1
+    assert calls == 1
+
+
 def test_unknown_extension_silently_skipped(setup_kb):
     indexer, kb_dir, _ = setup_kb
     (kb_dir / "weird.xyz").write_text("abc", encoding="utf-8")
@@ -123,3 +146,51 @@ def test_cli_reindex_outputs_stats(setup_kb, capsys):
     out = capsys.readouterr().out
     assert exit_code == 0
     assert "total_docs" in out
+
+
+def test_get_store_retries_after_transient_init_failure(setup_kb, monkeypatch):
+    """初始化失败（database is locked）不能把半初始化的 store 留在缓存里。"""
+    import sqlite3
+
+    from services.kb.store import KBStore
+
+    indexer, _, _ = setup_kb
+    real_init = KBStore.init_schema
+    calls = {"n": 0}
+
+    def flaky_init(self):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise sqlite3.OperationalError("database is locked")
+        return real_init(self)
+
+    monkeypatch.setattr(KBStore, "init_schema", flaky_init)
+    with pytest.raises(sqlite3.OperationalError):
+        indexer._get_store()
+    store = indexer._get_store()
+    assert calls["n"] == 2
+    assert "total_docs" in store.stats()
+
+
+def test_force_reindex_keeps_embeddings_when_embedder_unavailable(
+    setup_kb, monkeypatch
+):
+    """强制重建时 embedding 不可用，也不能把未变文本的旧向量清空。"""
+    indexer, kb_dir, _ = setup_kb
+    (kb_dir / "a.md").write_text("# A\n\nRedis 持久化", encoding="utf-8")
+    indexer.reindex()
+
+    from core.config import get_config
+
+    store = indexer._get_store()
+    doc = store.get_doc("a.md")
+    old_ids = [r["id"] for r in store.get_chunk_rows(doc["id"])]
+    store.save_embeddings({old_ids[0]: [0.5, 0.5]})
+
+    monkeypatch.setattr(get_config(), "kb_semantic_model", "embed-test", raising=False)
+    monkeypatch.setattr(indexer, "embed_doc_chunks", lambda *a, **k: None)
+    info = indexer.reindex(force=True)
+    assert info["reindexed_files"] == 1
+
+    new_ids = [r["id"] for r in store.get_chunk_rows(doc["id"])]
+    assert store.load_embeddings(new_ids) != {}

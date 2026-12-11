@@ -22,6 +22,7 @@ export default function KbSearchTestPanel() {
   const [hits, setHits] = useState<KBHit[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [queueBusy, setQueueBusy] = useState(false)
   const [latency, setLatency] = useState<number | null>(null)
   const loadingRef = useRef(false)
   const qRef = useRef(q)
@@ -35,17 +36,27 @@ export default function KbSearchTestPanel() {
     loadingRef.current = true
     setLoading(true)
     setError(null)
+    setQueueBusy(false)
     setHits([])
     setLatency(null)
     const t0 = performance.now()
     try {
       const res = await api.kbSearch(query, topK, 0)
       if (qRef.current.trim() !== query || kRef.current !== topK) return
+      setError(null)
+      setQueueBusy(false)
       setHits(res.hits)
       setLatency(Math.round(performance.now() - t0))
     } catch (err) {
       if (qRef.current.trim() !== query || kRef.current !== topK) return
-      setError(err instanceof Error ? err.message : '检索失败')
+      const message = err instanceof Error ? err.message : '检索失败'
+      if (message.includes('429') || message.includes('队列繁忙')) {
+        setQueueBusy(true)
+        setError(null)
+      } else {
+        setQueueBusy(false)
+        setError(message)
+      }
       setHits([])
     } finally {
       loadingRef.current = false
@@ -95,13 +106,19 @@ export default function KbSearchTestPanel() {
         </div>
       )}
 
-      {latency !== null && !error && (
-        <div className="text-[10px] text-text-muted">
-          {hits.length} 条命中 · 端到端 {latency}ms
+      {queueBusy && (
+        <div className="px-2 py-1.5 rounded-lg border border-amber-500/30 bg-amber-500/10 text-[11px] text-amber-300">
+          知识库队列繁忙，请稍后重试
         </div>
       )}
 
-      {hits.length === 0 && !loading && !error && latency === null && (
+      {latency !== null && !error && !queueBusy && (
+        <div className="text-[10px] text-text-muted">
+          {hits.length === 0 ? '未找到相关内容' : `${hits.length} 条命中 · 端到端 ${latency}ms`}
+        </div>
+      )}
+
+      {hits.length === 0 && !loading && !error && !queueBusy && latency === null && (
         <div className="text-center py-8 text-text-muted text-xs">输入关键词并点搜索。</div>
       )}
 

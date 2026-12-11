@@ -48,8 +48,11 @@ def _get_store() -> KBStore:
     with _lock:
         db_path = _resolved_db_path()
         if _store is None or _store.db_path != db_path:
-            _store = KBStore(db_path)
-            _store.init_schema()
+            # 先完成 init_schema 再写入单例：初始化若因 database is locked 抛错，
+            # 不能让半初始化的 store 留在缓存里，否则后续调用永远不再迁移。
+            candidate = KBStore(db_path)
+            candidate.init_schema()
+            _store = candidate
         return _store
 
 
@@ -68,7 +71,7 @@ def stats() -> dict[str, Any]:
     return _get_store().stats()
 
 
-def reindex() -> dict[str, Any]:
+def reindex(force: bool = False) -> dict[str, Any]:
     cfg = get_config()
     kb_dir = resolve_path(cfg.kb_dir)
     kb_dir.mkdir(parents=True, exist_ok=True)
@@ -111,7 +114,8 @@ def reindex() -> dict[str, Any]:
 
         existing = store.get_doc(rel)
         if (
-            existing
+            not force
+            and existing
             and existing["mtime"] == stat.st_mtime
             and existing["size"] == stat.st_size
             and existing["status"] == "ok"

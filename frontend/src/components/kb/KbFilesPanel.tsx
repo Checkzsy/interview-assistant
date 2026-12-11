@@ -9,8 +9,8 @@ function toast(msg: string) {
   useInterviewStore.getState().setToastMessage(msg)
 }
 
-const ACCEPT = '.md,.txt,.log,.docx,.pdf'
-const ACCEPT_SET = new Set(['.md', '.txt', '.log', '.docx', '.pdf'])
+const ACCEPT = '.md,.docx,.pdf'
+const ACCEPT_SET = new Set(['.md', '.docx', '.pdf'])
 
 function isSupported(name: string): boolean {
   const dot = name.lastIndexOf('.')
@@ -174,7 +174,7 @@ export default function KbFilesPanel({ onChanged }: Props) {
     if (!docs.length || !beginBusy('__reindex__')) return
     setError(null)
     try {
-      const r = await api.kbReindex()
+      const r = await api.kbReindex(true)
       await onChanged()
       toast(`重建完成: 索引 ${Number(r.docs_indexed ?? 0)} / 删除 ${Number(r.docs_deleted ?? 0)}`)
     } catch (e) {
@@ -235,6 +235,12 @@ export default function KbFilesPanel({ onChanged }: Props) {
         </div>
       )}
 
+      {hasDocs && (
+        <div className="px-2 py-1.5 rounded-lg border border-amber-500/20 bg-amber-500/5 text-[11px] text-amber-300/90">
+          考虑到召回质量，优先建议使用md格式的文档上传知识库
+        </div>
+      )}
+
       {!hasDocs ? (
         <div
           onDragOver={(e) => {
@@ -278,8 +284,11 @@ export default function KbFilesPanel({ onChanged }: Props) {
           <div className="text-[11px] text-text-muted mb-4">
             或点击选择 · 答题时会以 <span className="text-amber-400/90 font-medium">[角标]</span> 引用并显示来源
           </div>
+          <div className="text-[11px] text-amber-300/90 mb-4">
+            考虑到召回质量，优先建议使用md格式的文档上传知识库
+          </div>
           <div className="flex items-center justify-center gap-1.5 flex-wrap">
-            {['.md', '.txt', '.log', '.docx', '.pdf'].map((ext) => (
+            {['.md', '.docx', '.pdf'].map((ext) => (
               <span
                 key={ext}
                 className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-bg-tertiary/50 border border-bg-hover/40 text-text-secondary"
