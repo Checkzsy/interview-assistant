@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 import importlib
 import sys
+import threading
 import time
 from types import SimpleNamespace
 
@@ -160,18 +161,22 @@ def test_run_preflight_updates_status_and_completes(monkeypatch: pytest.MonkeyPa
 
     cfg = SimpleNamespace(stt_provider='whisper', get_active_model=lambda: SimpleNamespace(name='demo', model='demo-model'))
     monkeypatch.setattr(sound_test, 'get_config', lambda: cfg)
+    monkeypatch.setattr(sound_test, 'select_preflight_model', lambda cfg: (0, SimpleNamespace(name='demo', model='demo-model')))
+    monkeypatch.setattr(sound_test.ws, 'client_count', lambda: 1)
     monkeypatch.setattr(sound_test, 'AudioCapture', FakeCapture)
     monkeypatch.setattr(sound_test, 'transcribe_with_fallback', lambda *args, **kwargs: sound_test.PREFLIGHT_EXPECTED_PHRASE)
     monkeypatch.setattr(
         sound_test,
         'generate_preflight_answer',
-        lambda cfg, model_cfg, question: (
+        lambda cfg, model_cfg, question, abort_check=None: (
             llm_questions.append(question)
             or {'answer': '真实答题链路回答', 'first_token_ms': 120, 'total_ms': 880}
         ),
     )
 
-    sound_test._run_preflight(1, 'self_intro')
+    generation = 'preflight-test'
+    sound_test._status.update(running=True, preflight_id=generation, cancelled=False, steps={})
+    sound_test._run_preflight(1, 'self_intro', generation, threading.Event())
 
     status = sound_test.get_preflight_status()
     assert status['running'] is False

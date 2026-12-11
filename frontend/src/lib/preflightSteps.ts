@@ -16,6 +16,43 @@ export interface StepState {
   model_name?: string
 }
 
+export type TerminalOutcome = 'success' | 'failure' | 'cancelled'
+
+const TERMINAL_STEP_STATUSES = new Set<StepStatus>(['pass', 'fail', 'warn', 'skip', 'done'])
+
+export function isTerminalStepStatus(status: StepStatus): boolean {
+  return TERMINAL_STEP_STATUSES.has(status)
+}
+
+export function convergeTerminalSteps(
+  steps: Record<string, StepState>,
+  outcome: TerminalOutcome,
+  options: { keys?: Iterable<string>; detail?: string } = {},
+): Record<string, StepState> {
+  const next = { ...steps }
+  const keys = new Set([...Object.keys(steps), ...(options.keys ?? [])])
+
+  for (const key of keys) {
+    const step = next[key]
+    if (step && isTerminalStepStatus(step.status)) continue
+
+    const base = step ?? { status: 'idle' as StepStatus, detail: '' }
+    if (outcome === 'cancelled') {
+      next[key] = {
+        ...base,
+        status: 'skip',
+        detail: base.status === 'running' ? '已取消' : '未执行',
+      }
+    } else if (outcome === 'failure' && base.status === 'running') {
+      next[key] = { ...base, status: 'fail', detail: options.detail || '检测结束前未收到结果' }
+    } else {
+      next[key] = { ...base, status: 'skip', detail: '未执行' }
+    }
+  }
+
+  return next
+}
+
 export function formatLatency(ms?: number): string | null {
   if (typeof ms !== 'number' || !Number.isFinite(ms)) return null
   if (ms < 1000) return `${Math.max(0, Math.round(ms))}ms`

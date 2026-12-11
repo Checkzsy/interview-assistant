@@ -24,6 +24,8 @@ interface ExamPreflightStatus {
   error?: unknown
   finished_at?: unknown
   preflight_id?: unknown
+  cancelled?: boolean
+  timed_out?: boolean
 }
 
 interface ExamPreflightRunResponse {
@@ -31,10 +33,14 @@ interface ExamPreflightRunResponse {
   preflight_id?: unknown
 }
 
-type TerminalOutcome = 'success' | 'failure'
+type TerminalOutcome = 'success' | 'failure' | 'cancelled' | 'timeout'
 
 const FIXED_QUESTION = '代码题：给定整数数组 nums 和目标值 target，返回两数之和的下标。'
 const STATUS_POLL_INTERVAL_MS = 1000
+const STATUS_FAILURE_THRESHOLD = 3
+const STATUS_FAILURE_WS_GRACE_MS = 5000
+const CANCELLED_MESSAGE = '检测已取消，可重新检测'
+const TIMEOUT_MESSAGE = '检测未在限定时间内完成，可重新检测'
 
 const STEP_META: { key: string; label: string; icon: typeof Code2 }[] = [
   { key: 'screenshot', label: '固定截图代码题', icon: Camera },
@@ -71,7 +77,7 @@ function statusColor(status: StepStatus): string {
   }
 }
 
-const TERMINAL_STEP_STATUSES = new Set<StepStatus>(['pass', 'fail', 'skip', 'done'])
+const TERMINAL_STEP_STATUSES = new Set<StepStatus>(['pass', 'fail', 'warn', 'skip', 'done'])
 
 function isTerminalStepStatus(status: unknown): status is StepStatus {
   return typeof status === 'string' && TERMINAL_STEP_STATUSES.has(status as StepStatus)
@@ -119,19 +125,50 @@ function mergeStepEntries(
   return next
 }
 
-function applyFailureSteps(prev: Record<string, StepState>, message: string): Record<string, StepState> {
+function convergeTerminalSteps(
+  prev: Record<string, StepState>,
+  outcome: Exclude<TerminalOutcome, 'success'>,
+  message: string,
+): Record<string, StepState> {
   const next = { ...prev }
-  if (!isTerminalStepStatus(next.llm?.status)) {
-    next.llm = mergeStepState(next.llm, { status: 'fail', detail: message })
+  for (const { key } of STEP_META) {
+    const current = next[key]
+    if (current && isTerminalStepStatus(current.status)) continue
+    if (current?.status === 'running') {
+      if (outcome === 'cancelled') {
+        next[key] = mergeStepState(current, { status: 'skip', detail: '检测已取消，该步骤已中止' })
+      } else if (outcome === 'timeout') {
+        next[key] = mergeStepState(current, { status: 'warn', detail: '检测未在限定时间内完成，该步骤已中止' })
+      } else {
+        next[key] = mergeStepState(current, { status: 'fail', detail: message })
+      }
+      continue
+    }
+    const detail = outcome === 'cancelled'
+      ? '检测已取消，未执行'
+      : outcome === 'timeout'
+        ? '检测未在限定时间内完成，未执行'
+        : '检测异常，未执行'
+    next[key] = mergeStepState(current, { status: 'skip', detail })
   }
-  if (!isTerminalStepStatus(next.ui?.status)) {
-    next.ui = mergeStepState(next.ui, { status: 'fail', detail: '未收到可展示的笔试答案' })
+  return next
+}
+
+function settleSuccessSteps(prev: Record<string, StepState>): Record<string, StepState> {
+  const next = { ...prev }
+  for (const { key } of STEP_META) {
+    if (next[key]?.status === 'running') {
+      next[key] = mergeStepState(next[key], {
+        status: 'skip',
+        detail: '检测已完成，未再等待该步骤',
+      })
+    }
   }
   return next
 }
 
 function applyRequestFailureSteps(prev: Record<string, StepState>, message: string): Record<string, StepState> {
-  return applyFailureSteps(
+  return convergeTerminalSteps(
     {
       ...prev,
       submit: mergeStepState(prev.submit, {
@@ -140,6 +177,7 @@ function applyRequestFailureSteps(prev: Record<string, StepState>, message: stri
         question: FIXED_QUESTION,
       }),
     },
+    'failure',
     message,
   )
 }
@@ -150,24 +188,38 @@ export default function WrittenExamTest() {
   const [steps, setSteps] = useState<Record<string, StepState>>({})
   const [done, setDone] = useState(false)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
+  const [pollWarning, setPollWarning] = useState<string | null>(null)
+  const [terminalReason, setTerminalReason] = useState<TerminalOutcome | null>(null)
+  const [cancelling, setCancelling] = useState(false)
+  const cancelRequestRef = useRef(false)
+  const cancelPendingRef = useRef(false)
+  const statusControllersRef = useRef(new Set<AbortController>())
   const activePreflightIdRef = useRef<string | null>(null)
   const awaitingPreflightStartRef = useRef(false)
   const runRequestRef = useRef(false)
   const preflightGenerationRef = useRef(0)
   const terminalPreflightIdRef = useRef<string | null>(null)
   const terminalOutcomeRef = useRef<TerminalOutcome | null>(null)
+  const terminalMessageRef = useRef<string | null>(null)
   const hydrationRequestRef = useRef(0)
   const appliedHydrationRequestRef = useRef(0)
+  const statusFailureCountRef = useRef(0)
+  const lastWsActivityRef = useRef(0)
+  const lastStatusActivityRef = useRef(0)
 
   const setCurrentPreflightId = useCallback((preflightId: string | null) => {
     activePreflightIdRef.current = preflightId
   }, [])
 
-  const markTerminal = useCallback((preflightId: string, outcome: TerminalOutcome) => {
+  const markTerminal = useCallback((preflightId: string, outcome: TerminalOutcome, message?: string) => {
     const currentId = terminalPreflightIdRef.current
     if (currentId && currentId !== preflightId) return
-    if (!currentId) terminalPreflightIdRef.current = preflightId
-    if (!terminalOutcomeRef.current) terminalOutcomeRef.current = outcome
+    if (!terminalOutcomeRef.current) {
+      terminalPreflightIdRef.current = preflightId
+      terminalOutcomeRef.current = outcome
+      terminalMessageRef.current = message ?? null
+      setTerminalReason(outcome)
+    }
   }, [])
 
   const isTerminalFor = useCallback((preflightId: string): boolean => (
@@ -182,13 +234,15 @@ export default function WrittenExamTest() {
     return true
   }, [setCurrentPreflightId])
 
-  const hydrateStatus = useCallback(async () => {
+  const hydrateStatus = useCallback(async (controller = new AbortController()) => {
     const generation = preflightGenerationRef.current
     const requestId = ++hydrationRequestRef.current
+    statusControllersRef.current.add(controller)
     try {
-      const status = await api.examPreflightStatus() as ExamPreflightStatus
+      const status = await api.examPreflightStatus({ signal: controller.signal, timeoutMs: 20000 }) as ExamPreflightStatus
       if (
-        generation !== preflightGenerationRef.current
+        controller.signal.aborted
+        || generation !== preflightGenerationRef.current
         || requestId < appliedHydrationRequestRef.current
       ) return
       const statusSteps = normalizeStatusSteps(status?.steps)
@@ -196,18 +250,41 @@ export default function WrittenExamTest() {
       const currentPreflightId = activePreflightIdRef.current
       if (!currentPreflightId && awaitingPreflightStartRef.current) return
       if (currentPreflightId && statusPreflightId && statusPreflightId !== currentPreflightId) return
-      if (currentPreflightId && !statusPreflightId && Object.keys(statusSteps).length === 0 && !status?.error) return
+      if (currentPreflightId && !statusPreflightId && Object.keys(statusSteps).length === 0 && !status?.error && !status?.cancelled && status?.running !== false) return
+      statusFailureCountRef.current = 0
+      lastStatusActivityRef.current = Date.now()
+      setPollWarning(null)
       const statusError = status?.error ? String(status.error) : null
       const errorStep = isRecord(statusSteps.error) ? statusSteps.error : null
-      const failureMessage = statusError || (errorStep?.detail ? String(errorStep.detail) : null)
+      const statusCancelled = Boolean(status?.cancelled)
+      const statusTimedOut = Boolean(status?.timed_out)
+      const errorDetail = errorStep ? String(errorStep.detail || '') : null
+      const failureMessage = statusError
+        || errorDetail
+        || (statusCancelled ? CANCELLED_MESSAGE : null)
       const statusIsRunning = Boolean(status?.running)
       const statusIsDone = !statusIsRunning && statusSteps.done?.status === 'done'
-      const statusOutcome: TerminalOutcome | null = failureMessage
-        ? 'failure'
-        : statusIsDone
-          ? 'success'
-          : null
-      if (statusPreflightId && statusOutcome) markTerminal(statusPreflightId, statusOutcome)
+      const statusOutcome: TerminalOutcome | null = status?.running === false
+        ? statusCancelled
+          ? 'cancelled'
+          : statusTimedOut
+            ? 'timeout'
+            : failureMessage
+              ? 'failure'
+              : statusIsDone
+                ? 'success'
+                : null
+        : null
+      const statusOutcomeMessage = statusOutcome === 'cancelled'
+        ? CANCELLED_MESSAGE
+        : statusOutcome === 'timeout'
+          ? (statusError || TIMEOUT_MESSAGE)
+          : statusOutcome === 'failure'
+            ? failureMessage ?? undefined
+            : undefined
+      if (statusPreflightId && statusOutcome) {
+        markTerminal(statusPreflightId, statusOutcome, statusOutcomeMessage)
+      }
       if (statusPreflightId) {
         setCurrentPreflightId(statusPreflightId)
       }
@@ -218,25 +295,50 @@ export default function WrittenExamTest() {
         && terminalOutcome
         && (!statusPreflightId || statusPreflightId === terminalId),
       )
+      const effectiveOutcome = terminalStatusMatches && terminalOutcome
+        ? terminalOutcome
+        : statusOutcome
       const isRunning = terminalStatusMatches ? false : statusIsRunning
       const isDone = terminalStatusMatches
-        ? terminalOutcome === 'success'
+        ? true
         : statusIsDone
-      const effectiveFailureMessage = terminalStatusMatches && terminalOutcome === 'success'
-        ? null
-        : failureMessage
+      const effectiveFailureMessage = effectiveOutcome === 'cancelled'
+        ? CANCELLED_MESSAGE
+        : effectiveOutcome === 'timeout'
+          ? (terminalMessageRef.current || statusError || TIMEOUT_MESSAGE)
+          : effectiveOutcome === 'failure'
+            ? (terminalMessageRef.current || failureMessage)
+            : null
       appliedHydrationRequestRef.current = requestId
       setSteps((prev) => {
         const hydrated = mergeStepEntries(prev, statusSteps)
-        return effectiveFailureMessage ? applyFailureSteps(hydrated, effectiveFailureMessage) : hydrated
+        if (effectiveOutcome === 'success') return settleSuccessSteps(hydrated)
+        return effectiveOutcome
+          ? convergeTerminalSteps(hydrated, effectiveOutcome, effectiveFailureMessage ?? '')
+          : hydrated
       })
       setRunning(isRunning)
-      setDone(isDone || Boolean(effectiveFailureMessage && !isRunning))
+      setDone(isDone || Boolean(effectiveOutcome && effectiveOutcome !== 'success' && !isRunning))
       if (effectiveFailureMessage) setErrorMsg(effectiveFailureMessage)
       else if (!terminalStatusMatches) setErrorMsg(null)
-      if (!isRunning && (isDone || effectiveFailureMessage)) runRequestRef.current = false
-    } catch {
-      /* status hydration is best-effort; WS has the primary progress stream */
+      if (!isRunning) runRequestRef.current = false
+    } catch (error) {
+      if (controller.signal.aborted || generation !== preflightGenerationRef.current || requestId < appliedHydrationRequestRef.current || terminalOutcomeRef.current) return
+      appliedHydrationRequestRef.current = requestId
+      const failedPreflightId = activePreflightIdRef.current
+      if (!failedPreflightId) return
+      statusFailureCountRef.current += 1
+      const wsRecentlyActive = lastWsActivityRef.current > 0
+        && Date.now() - lastWsActivityRef.current < STATUS_FAILURE_WS_GRACE_MS
+      const statusRecentlyActive = lastStatusActivityRef.current > 0
+        && Date.now() - lastStatusActivityRef.current < STATUS_POLL_INTERVAL_MS * STATUS_FAILURE_THRESHOLD
+      if (statusFailureCountRef.current < STATUS_FAILURE_THRESHOLD || wsRecentlyActive || statusRecentlyActive) return
+      const message = isRecord(error) && error.name === 'AbortError'
+        ? '笔试链路检测状态请求超时，正在重试，仍等待检测结果'
+        : '笔试链路检测状态获取失败，正在重试，仍等待检测结果'
+      setPollWarning(message)
+    } finally {
+      statusControllersRef.current.delete(controller)
     }
   }, [markTerminal, setCurrentPreflightId])
 
@@ -246,6 +348,9 @@ export default function WrittenExamTest() {
       if (msg.exam_preflight_id) {
         const eventPreflightId = String(msg.exam_preflight_id)
         if (!shouldAcceptPreflightEvent(eventPreflightId)) return
+        lastWsActivityRef.current = Date.now()
+        statusFailureCountRef.current = 0
+        setPollWarning(null)
         if (msg.type === 'answer_start') {
           if (isTerminalFor(eventPreflightId)) return
           setRunning(true)
@@ -284,29 +389,29 @@ export default function WrittenExamTest() {
         if (msg.type === 'answer_done') {
           const answer = typeof msg.answer === 'string' ? msg.answer : ''
           if (!answer.trim()) {
-            if (terminalOutcomeRef.current === 'success') return
-            markTerminal(eventPreflightId, 'failure')
+            if (isTerminalFor(eventPreflightId)) return
             const message = '模型未返回有效答案，请重试或更换模型。'
+            markTerminal(eventPreflightId, 'failure', message)
             runRequestRef.current = false
             setRunning(false)
             setDone(true)
             setErrorMsg(message)
-            setSteps((prev) => ({
-              ...applyFailureSteps(prev, message),
+            setSteps((prev) => convergeTerminalSteps({
+              ...prev,
               ws: mergeStepState(prev.ws, {
                 status: 'pass',
                 detail: '已收到真实答题结果事件',
               }),
-            }))
+            }, 'failure', message))
             return
           }
-          if (terminalOutcomeRef.current === 'failure') return
+          if (terminalOutcomeRef.current && terminalOutcomeRef.current !== 'success') return
           markTerminal(eventPreflightId, 'success')
           runRequestRef.current = false
           setRunning(false)
           setDone(true)
           setErrorMsg(null)
-          setSteps((prev) => ({
+          setSteps((prev) => settleSuccessSteps({
             ...prev,
             llm: mergeStepState(prev.llm, {
               status: 'pass',
@@ -330,20 +435,24 @@ export default function WrittenExamTest() {
           return
         }
         if (msg.type === 'answer_error' || msg.type === 'answer_cancelled') {
-          if (terminalOutcomeRef.current === 'success') return
-          const message = msg.message || '笔试链路检测被取消或失败'
-          markTerminal(eventPreflightId, 'failure')
+          if (isTerminalFor(eventPreflightId)) return
+          const cancelledEvent = msg.type === 'answer_cancelled'
+          const outcome: TerminalOutcome = cancelledEvent ? 'cancelled' : 'failure'
+          const message = cancelledEvent
+            ? CANCELLED_MESSAGE
+            : (msg.message || '笔试链路检测失败，请重试')
+          markTerminal(eventPreflightId, outcome, message)
           runRequestRef.current = false
           setRunning(false)
           setDone(true)
           setErrorMsg(message)
-          setSteps((prev) => ({
-            ...applyFailureSteps(prev, message),
+          setSteps((prev) => convergeTerminalSteps({
+            ...prev,
             ws: mergeStepState(prev.ws, {
               status: 'pass',
-              detail: '已收到真实答题错误事件',
+              detail: cancelledEvent ? '已收到真实答题取消事件' : '已收到真实答题错误事件',
             }),
-          }))
+          }, outcome === 'cancelled' ? 'cancelled' : 'failure', message))
           return
         }
         return
@@ -354,24 +463,50 @@ export default function WrittenExamTest() {
       if (msg.preflight_id) {
         if (!shouldAcceptPreflightEvent(eventPreflightId)) return
       }
+      lastWsActivityRef.current = Date.now()
+      statusFailureCountRef.current = 0
+      setPollWarning(null)
       if (step === 'done') {
-        if (terminalOutcomeRef.current === 'failure') return
+        if (terminalOutcomeRef.current && terminalOutcomeRef.current !== 'success') return
         if (eventPreflightId) markTerminal(eventPreflightId, 'success')
         runRequestRef.current = false
         setDone(true)
         setRunning(false)
+        setSteps(settleSuccessSteps)
         void hydrateStatus()
         return
       }
       if (step === 'error') {
         if (terminalOutcomeRef.current === 'success') return
-        const message = detail || '笔试链路检测失败，请检查模型配置'
-        if (eventPreflightId) markTerminal(eventPreflightId, 'failure')
+        const detailText = typeof detail === 'string' ? detail : ''
+        const cancelledEvent = Boolean(msg.cancelled)
+        const timedOutEvent = Boolean(msg.timed_out)
+          || /超时|未在限定时间内完成/.test(detailText)
+        const outcome: TerminalOutcome = cancelledEvent
+          ? 'cancelled'
+          : timedOutEvent
+            ? 'timeout'
+            : 'failure'
+        const message = cancelledEvent
+          ? CANCELLED_MESSAGE
+          : timedOutEvent
+            ? (/未在限定时间内完成/.test(detailText) ? detailText : TIMEOUT_MESSAGE)
+            : (detailText || '笔试链路检测失败，请检查模型配置')
+        if (eventPreflightId) markTerminal(eventPreflightId, outcome, message)
         runRequestRef.current = false
         setRunning(false)
         setDone(true)
         setErrorMsg(message)
-        setSteps((prev) => applyFailureSteps(prev, message))
+        setSteps((prev) => {
+          const converged = msg.steps
+            ? mergeStepEntries(prev, normalizeStatusSteps(msg.steps))
+            : prev
+          return convergeTerminalSteps(
+            converged,
+            outcome === 'cancelled' ? 'cancelled' : outcome === 'timeout' ? 'timeout' : 'failure',
+            message,
+          )
+        })
         return
       }
       setSteps((prev) => ({
@@ -403,28 +538,44 @@ export default function WrittenExamTest() {
 
   useEffect(() => {
     if (!running) return
+    let pending = false
+    let controller: AbortController | undefined
     const timer = window.setInterval(() => {
-      void hydrateStatus()
+      if (pending) return
+      pending = true
+      controller = new AbortController()
+      void hydrateStatus(controller).finally(() => { pending = false })
     }, STATUS_POLL_INTERVAL_MS)
-    return () => window.clearInterval(timer)
+    return () => {
+      window.clearInterval(timer)
+      controller?.abort()
+    }
   }, [hydrateStatus, running])
 
   useEffect(() => () => {
     preflightGenerationRef.current += 1
+    statusControllersRef.current.forEach((controller) => controller.abort())
   }, [])
 
   const handleRun = async () => {
-    if (runRequestRef.current || running) return
+    if (runRequestRef.current || cancelRequestRef.current || running) return
     const generation = preflightGenerationRef.current + 1
     preflightGenerationRef.current = generation
+    statusControllersRef.current.forEach((controller) => controller.abort())
     runRequestRef.current = true
     setRunning(true)
     setDone(false)
     setSteps({})
     setErrorMsg(null)
+    setPollWarning(null)
+    setTerminalReason(null)
     setCurrentPreflightId(null)
     terminalPreflightIdRef.current = null
     terminalOutcomeRef.current = null
+    terminalMessageRef.current = null
+    statusFailureCountRef.current = 0
+    lastWsActivityRef.current = 0
+    lastStatusActivityRef.current = 0
     awaitingPreflightStartRef.current = true
     try {
       const response = await api.examPreflightRun() as ExamPreflightRunResponse
@@ -432,8 +583,25 @@ export default function WrittenExamTest() {
       const preflightId = response?.preflight_id ? String(response.preflight_id) : null
       if (preflightId) setCurrentPreflightId(preflightId)
       awaitingPreflightStartRef.current = false
+      if (cancelPendingRef.current) {
+        cancelPendingRef.current = false
+        runRequestRef.current = false
+        try {
+          await api.examPreflightCancel()
+        } catch (error: any) {
+          setErrorMsg(error?.message || '取消检测失败，请重试')
+        }
+        if (generation !== preflightGenerationRef.current) return
+        await hydrateStatus()
+        setCancelling(false)
+        return
+      }
       if (preflightId) void hydrateStatus()
     } catch (error: any) {
+      if (cancelPendingRef.current) {
+        cancelPendingRef.current = false
+        setCancelling(false)
+      }
       if (generation !== preflightGenerationRef.current) return
       const message = error?.message || '笔试链路检测请求失败，请确认后端服务已启动'
       runRequestRef.current = false
@@ -441,15 +609,57 @@ export default function WrittenExamTest() {
       setRunning(false)
       setDone(true)
       setErrorMsg(message)
+      setTerminalReason('failure')
+      terminalMessageRef.current = message
       setSteps((prev) => applyRequestFailureSteps(prev, message))
     }
   }
 
+  const handleCancel = async () => {
+    if (cancelRequestRef.current) return
+    if (awaitingPreflightStartRef.current) {
+      cancelPendingRef.current = true
+      setCancelling(true)
+      return
+    }
+    cancelRequestRef.current = true
+    setCancelling(true)
+    const generation = ++preflightGenerationRef.current
+    statusControllersRef.current.forEach((controller) => controller.abort())
+    awaitingPreflightStartRef.current = false
+    try {
+      const result = await api.examPreflightCancel() as { ok?: boolean } | undefined
+      if (generation !== preflightGenerationRef.current) return
+      const cancelPreflightId = activePreflightIdRef.current
+      if (cancelPreflightId && result?.ok !== false && !isTerminalFor(cancelPreflightId)) {
+        markTerminal(cancelPreflightId, 'cancelled', CANCELLED_MESSAGE)
+        runRequestRef.current = false
+        setRunning(false)
+        setDone(true)
+        setErrorMsg(CANCELLED_MESSAGE)
+        setPollWarning(null)
+        setSteps((prev) => convergeTerminalSteps(prev, 'cancelled', CANCELLED_MESSAGE))
+      }
+      await hydrateStatus()
+    } catch (error: any) {
+      if (generation !== preflightGenerationRef.current) return
+      setErrorMsg(error?.message || '取消检测失败，请重试')
+    } finally {
+      cancelRequestRef.current = false
+      setCancelling(false)
+    }
+  }
+
   const hasAnyResult = Object.keys(steps).length > 0
-  const allPassed = done && STEP_META.every((s) => {
-    const step = steps[s.key]
-    return step && (step.status === 'pass' || step.status === 'skip')
-  })
+  const neutralTerminal = terminalReason === 'cancelled' || terminalReason === 'timeout'
+  const allPassed = done
+    && terminalReason !== 'failure'
+    && terminalReason !== 'cancelled'
+    && terminalReason !== 'timeout'
+    && STEP_META.every((s) => {
+      const step = steps[s.key]
+      return step && (step.status === 'pass' || step.status === 'skip')
+    })
 
   const llmStep = steps.llm
   const llmAnswer = llmStep?.answer
@@ -486,7 +696,7 @@ export default function WrittenExamTest() {
           <button
             type="button"
             onClick={handleRun}
-            disabled={running}
+            disabled={running || cancelling}
             className="flex items-center gap-1.5 px-4 py-2 btn-primary text-xs font-semibold rounded-xl disabled:opacity-50 flex-shrink-0 whitespace-nowrap"
           >
             {running ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Code2 className="w-3.5 h-3.5" />}
@@ -496,19 +706,41 @@ export default function WrittenExamTest() {
           <button
             type="button"
             onClick={handleRun}
-            disabled={running}
+            disabled={running || cancelling}
             className="flex items-center gap-1.5 px-3 py-2 btn-ghost text-xs font-medium rounded-xl disabled:opacity-50 flex-shrink-0"
           >
             {running ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <RotateCcw className="w-3.5 h-3.5" />}
             重新
           </button>
         )}
+        {running && (
+          <button
+            type="button"
+            onClick={handleCancel}
+            disabled={cancelling}
+            className="flex items-center gap-1.5 px-3 py-2 btn-ghost text-xs font-medium rounded-xl disabled:opacity-50 flex-shrink-0 whitespace-nowrap"
+          >
+            取消检测
+          </button>
+        )}
       </div>
 
       {errorMsg && (
-        <div className="flex items-center gap-2 text-xs text-accent-red bg-accent-red/10 px-3 py-2 rounded-lg mb-2">
-          <XCircle className="w-3.5 h-3.5 flex-shrink-0" />
+        <div className={`flex items-center gap-2 text-xs px-3 py-2 rounded-lg mb-2 ${
+          neutralTerminal
+            ? 'text-accent-amber bg-accent-amber/10'
+            : 'text-accent-red bg-accent-red/10'
+        }`}>
+          {neutralTerminal
+            ? <AlertTriangle className="w-3.5 h-3.5 flex-shrink-0" />
+            : <XCircle className="w-3.5 h-3.5 flex-shrink-0" />}
           <span>{errorMsg}</span>
+        </div>
+      )}
+
+      {pollWarning && running && (
+        <div role="status" className="text-xs text-accent-amber bg-accent-amber/10 px-3 py-2 rounded-lg mb-2">
+          {pollWarning}
         </div>
       )}
 
@@ -597,7 +829,11 @@ export default function WrittenExamTest() {
           ) : (
             <>
               <AlertTriangle className="w-4 h-4" />
-              部分环节异常，请检查配置后重试
+              {terminalReason === 'cancelled'
+                ? '检测已取消，可重新检测'
+                : terminalReason === 'timeout'
+                  ? '检测未在限定时间内完成，可重新检测'
+                  : '部分环节异常，请检查配置后重试'}
             </>
           )}
         </div>

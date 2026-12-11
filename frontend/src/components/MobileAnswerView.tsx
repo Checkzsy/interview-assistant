@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { AlertTriangle, Ban } from 'lucide-react'
 import { useInterviewStore } from '@/stores/configStore'
 import { useUiPrefsStore } from '@/stores/uiPrefsStore'
 import type { MobileAnswerFontSize } from '@/stores/uiPrefsStore'
@@ -29,6 +30,7 @@ export default function MobileAnswerView() {
   const latest = qaPairs.length > 0 ? qaPairs[qaPairs.length - 1] : null
   const history = qaPairs.slice(0, -1).slice(-5).reverse()
   const answer = latest?.answer ?? ''
+  const latestStatus = latest?.status ?? (answer ? 'done' : 'streaming')
   const streaming = latest?.status === 'streaming'
   const prevQuestionIdRef = useRef<string | undefined>(latest?.id)
   const stepIndex = FONT_SIZE_STEPS.indexOf(fontSize)
@@ -186,7 +188,53 @@ export default function MobileAnswerView() {
               <h2 className="text-[11px] font-semibold uppercase tracking-wider text-text-muted">
                 回答
               </h2>
-              {answer ? (
+              {latestStatus === 'cancelled' ? (
+                <div
+                  data-testid="mobile-answer-cancelled"
+                  className="flex items-start gap-2 rounded-md border border-bg-tertiary bg-bg-secondary/60 px-3 py-2.5 text-sm text-text-secondary"
+                >
+                  <Ban className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                  <div className="space-y-1">
+                    <p className="font-medium text-text-primary">已取消</p>
+                    <p className="text-xs text-text-muted">已取消的回答不保留正文，以免被误认为完整答案。</p>
+                    <a href="/" className="inline-block text-xs font-medium text-accent-blue">
+                      打开完整界面重新提问
+                    </a>
+                  </div>
+                </div>
+              ) : latestStatus === 'error' ? (
+                <>
+                  <div
+                    data-testid="mobile-answer-error"
+                    role="alert"
+                    className="flex items-start gap-2 rounded-md border border-red-500/30 bg-red-500/10 px-3 py-2.5 text-sm text-red-400"
+                  >
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+                    <div className="space-y-1">
+                      <p className="font-medium">
+                        {answer ? '回答中断，以下为部分内容' : '回答生成失败'}
+                      </p>
+                      <p className="text-xs">{latest.errorMessage || '回答生成失败'}</p>
+                      <a href="/" className="inline-block text-xs font-medium text-accent-blue">
+                        打开完整界面重新提问
+                      </a>
+                    </div>
+                  </div>
+                  {answer ? (
+                    <div
+                      data-testid="mobile-answer-body"
+                      style={{ fontSize: `${fontSize}px`, lineHeight: 1.7 }}
+                    >
+                      <AnswerMarkdownContent
+                        answer={answer}
+                        colorScheme={colorScheme}
+                        stream={streaming}
+                        fontSizePx={fontSize}
+                      />
+                    </div>
+                  ) : null}
+                </>
+              ) : answer ? (
                 <div
                   data-testid="mobile-answer-body"
                   style={{ fontSize: `${fontSize}px`, lineHeight: 1.7 }}
@@ -198,8 +246,6 @@ export default function MobileAnswerView() {
                     fontSizePx={fontSize}
                   />
                 </div>
-              ) : latest.status === 'error' ? (
-                <p className="text-sm text-red-400">{latest.errorMessage || '回答生成失败'}</p>
               ) : (
                 <p data-testid="mobile-answer-pending" className="text-sm text-text-muted">
                   {latest.isThinking ? '思考中…' : '生成中…'}

@@ -18,6 +18,12 @@ _log = get_logger("ws")
 router = APIRouter()
 
 ws_clients: set[WebSocket] = set()
+
+
+def client_count() -> int:
+    return len(ws_clients)
+
+
 _loop: Optional[asyncio.AbstractEventLoop] = None
 _msg_queue: Optional[asyncio.Queue] = None
 _broadcast_drop_count = 0

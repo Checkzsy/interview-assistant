@@ -21,12 +21,22 @@ from .answer_worker import prompt_server_screen_code
 EXAM_PREFLIGHT_QUESTION = "代码题：给定整数数组 nums 和目标值 target，返回两数之和的下标。"
 EXAM_PREFLIGHT_EVENT_TYPE = "exam_preflight_step"
 EXAM_PREFLIGHT_TIMEOUT_SEC = 180.0
+EXAM_PREFLIGHT_STEP_KEYS = ("screenshot", "submit", "llm", "ws", "ui")
+_CONVERGED_STEP_STATUSES = frozenset({"pass", "fail", "skip", "warn", "done"})
 
+_Thread = threading.Thread
+_Timer = threading.Timer
 _running = False
-_lock = threading.Lock()
+_lock = threading.RLock()
+_submission_lock = threading.RLock()
+_watchdog: Optional[threading.Timer] = None
 _log = get_logger("assist.exam_preflight")
 _status: dict = {
     "running": False,
+    "terminal_claimed": False,
+    "submitted": False,
+    "cancelled": False,
+    "timed_out": False,
     "question": EXAM_PREFLIGHT_QUESTION,
     "model_name": None,
     "preflight_id": None,
@@ -38,14 +48,33 @@ _status: dict = {
 }
 
 
-def _set_status(**updates) -> None:
+def _set_status(*, generation: Optional[str] = None, **updates) -> None:
     with _lock:
+        if generation is not None and not _is_current_locked(generation):
+            return
+        if updates.get("running") is True:
+            updates.setdefault("terminal_claimed", False)
+            updates.setdefault("cancelled", False)
+            updates.setdefault("timed_out", False)
         _status.update(updates)
 
 
-def _set_step(step: str, status: str, detail: str = "", extra: Optional[dict] = None) -> None:
+def _is_current_locked(preflight_id: str) -> bool:
+    return (
+        _status.get("preflight_id") == preflight_id
+        and bool(_status.get("running"))
+        and not _status.get("terminal_claimed")
+    )
+
+
+def _set_step(
+    step: str, status: str, detail: str = "", extra: Optional[dict] = None,
+    *, generation: Optional[str] = None,
+) -> None:
     entry = {"status": status, "detail": detail}
     with _lock:
+        if generation is not None and not _is_current_locked(generation):
+            return
         extra = dict(extra or {})
         preflight_id = _status.get("preflight_id")
         if preflight_id and "preflight_id" not in extra:
@@ -55,10 +84,10 @@ def _set_step(step: str, status: str, detail: str = "", extra: Optional[dict] = 
         steps = dict(_status.get("steps") or {})
         steps[step] = entry
         _status["steps"] = steps
-    msg = {"type": EXAM_PREFLIGHT_EVENT_TYPE, "step": step, "status": status, "detail": detail}
-    if extra:
-        msg.update(extra)
-    broadcast(msg)
+        msg = {"type": EXAM_PREFLIGHT_EVENT_TYPE, "step": step, "status": status, "detail": detail}
+        if extra:
+            msg.update(extra)
+        broadcast(msg)
 
 
 def _set_step_unless_status(
@@ -72,6 +101,8 @@ def _set_step_unless_status(
     entry = {"status": status, "detail": detail}
     with _lock:
         extra = dict(extra or {})
+        if not _is_current_locked(extra.get("preflight_id", _status.get("preflight_id"))):
+            return False
         preflight_id = _status.get("preflight_id")
         if preflight_id and "preflight_id" not in extra:
             extra["preflight_id"] = preflight_id
@@ -83,10 +114,10 @@ def _set_step_unless_status(
             return False
         steps[step] = entry
         _status["steps"] = steps
-    msg = {"type": EXAM_PREFLIGHT_EVENT_TYPE, "step": step, "status": status, "detail": detail}
-    if extra:
-        msg.update(extra)
-    broadcast(msg)
+        msg = {"type": EXAM_PREFLIGHT_EVENT_TYPE, "step": step, "status": status, "detail": detail}
+        if extra:
+            msg.update(extra)
+        broadcast(msg)
     return True
 
 
@@ -94,6 +125,8 @@ def get_exam_preflight_status() -> dict:
     with _lock:
         return {
             "running": _status.get("running", False),
+            "cancelled": _status.get("cancelled", False),
+            "timed_out": _status.get("timed_out", False),
             "question": _status.get("question") or EXAM_PREFLIGHT_QUESTION,
             "model_name": _status.get("model_name"),
             "preflight_id": _status.get("preflight_id"),
@@ -236,52 +269,46 @@ def _finish_preflight() -> None:
     global _running
     with _lock:
         _status["running"] = False
+        _status["terminal_claimed"] = True
         _status["finished_at"] = time.time()
+        if _watchdog is not None:
+            _watchdog.cancel()
         _running = False
 
 
 def record_exam_preflight_answer_event(event: dict) -> None:
+    global _running
     preflight_id = str(event.get("exam_preflight_id") or "")
-    with _lock:
-        if (
-            not preflight_id
-            or preflight_id != _status.get("preflight_id")
-            or not _status.get("running", False)
-        ):
-            return
     event_type = event.get("type")
-    if event_type == "answer_start":
-        _set_status(qa_id=event.get("id"), model_name=event.get("model_name"))
-        _set_step(
-            "submit",
-            "pass",
-            "已进入真实截图答题 worker",
-            {
-                "question": EXAM_PREFLIGHT_QUESTION,
-                "model_name": event.get("model_name", ""),
-                "qa_id": event.get("id", ""),
-                "preflight_id": preflight_id,
-            },
-        )
-        _set_step("llm", "running", "正在通过真实答题流生成代码答案…")
-        _set_step(
-            "ws",
-            "running",
-            "已收到答题启动事件，等待模型流式片段…",
-            {"preflight_id": preflight_id},
-        )
-        return
-    if event_type in ("answer_think_chunk", "answer_chunk"):
-        _set_step_unless_status(
-            "ws",
-            "running",
-            "已收到真实答题 WebSocket 流式片段，等待模型生成完成…",
-            {"preflight_id": preflight_id},
-        )
-        return
-    if event_type == "answer_done":
-        answer = str(event.get("answer") or "").strip()
-        if answer:
+    with _lock:
+        if not preflight_id or not _is_current_locked(preflight_id):
+            return
+        is_terminal_claimed = event_type in ("answer_done", "answer_error", "answer_cancelled")
+        if is_terminal_claimed:
+            _status["terminal_claimed"] = True
+            _status["running"] = False
+            _status["finished_at"] = time.time()
+            if _watchdog is not None:
+                _watchdog.cancel()
+            _running = False
+        if event_type == "answer_start":
+            _set_status(qa_id=event.get("id"), model_name=event.get("model_name"))
+            _set_step(
+                "submit", "pass", "已进入真实截图答题 worker",
+                {"question": EXAM_PREFLIGHT_QUESTION, "model_name": event.get("model_name", ""),
+                 "qa_id": event.get("id", ""), "preflight_id": preflight_id},
+            )
+            _set_step("llm", "running", "正在通过真实答题流生成代码答案…")
+            _set_step("ws", "running", "已收到答题启动事件，等待模型流式片段…", {"preflight_id": preflight_id})
+            return
+        if event_type in ("answer_think_chunk", "answer_chunk"):
+            _set_step_unless_status(
+                "ws", "running", "已收到真实答题 WebSocket 流式片段，等待模型生成完成…",
+                {"preflight_id": preflight_id},
+            )
+            return
+        if event_type == "answer_done" and str(event.get("answer") or "").strip():
+            answer = str(event["answer"]).strip()
             _set_step(
                 "llm",
                 "pass",
@@ -296,77 +323,160 @@ def record_exam_preflight_answer_event(event: dict) -> None:
                     "preflight_id": preflight_id,
                 },
             )
-        else:
-            _set_status(error="模型回答为空")
-            _set_step("error", "fail", "检测异常: 模型回答为空", {"preflight_id": preflight_id})
-            _finish_preflight()
+            _set_step("ws", "pass", "真实答题 WebSocket 完整推送正常", {"preflight_id": preflight_id})
+            _set_step("ui", "pass", "检测结果已写入状态，可恢复展示", {"preflight_id": preflight_id})
+            _set_step("done", "done", "笔试链路检测完成", {"preflight_id": preflight_id})
             return
-        _set_step(
-            "ws",
-            "pass",
-            "真实答题 WebSocket 完整推送正常",
-            {"preflight_id": preflight_id},
-        )
-        _set_step(
-            "ui",
-            "pass",
-            "检测结果已写入状态，可恢复展示",
-            {"preflight_id": preflight_id},
-        )
-        _set_step("done", "done", "笔试链路检测完成", {"preflight_id": preflight_id})
-        _finish_preflight()
-        return
-    if event_type in ("answer_error", "answer_cancelled"):
-        message = str(event.get("message") or "笔试链路检测被取消或失败")
-        _set_status(error=message)
-        _set_step("error", "fail", f"检测异常: {message}", {"preflight_id": preflight_id})
-        _finish_preflight()
+        if is_terminal_claimed:
+            message = "模型回答为空" if event_type == "answer_done" else str(event.get("message") or "笔试链路检测被取消或失败")
+            is_cancelled = event_type == "answer_cancelled"
+            ws_detail = {
+                "answer_done": "已收到真实答题结果事件",
+                "answer_cancelled": "已收到真实答题取消事件",
+            }.get(event_type, "已收到真实答题错误事件")
+            _set_step("ws", "pass", ws_detail, {"preflight_id": preflight_id})
+            _set_status(error=message, cancelled=is_cancelled, timed_out=False)
+            for terminal_event in _converge_terminal_steps_locked(
+                preflight_id, cancelled=is_cancelled, timed_out=False, message=message,
+            ):
+                broadcast(terminal_event)
 
 
 def _expire_exam_preflight(preflight_id: str, timeout_sec: float = EXAM_PREFLIGHT_TIMEOUT_SEC) -> bool:
     """Terminate a stuck preflight once its worker stops producing events."""
-    global _running
     timeout_sec = max(1.0, float(timeout_sec or EXAM_PREFLIGHT_TIMEOUT_SEC))
-    message = f"笔试链路检测超时（{int(timeout_sec)} 秒），请检查模型网络后重试。"
+    message = f"检测未在限定时间内完成（{int(timeout_sec)} 秒），可重新检测。"
+    return _cancel_exam_preflight(preflight_id, message, timed_out=True)
+
+
+def _submitted_for(preflight_id: str) -> bool:
     with _lock:
-        if (
-            not _status.get("running", False)
-            or _status.get("preflight_id") != preflight_id
-        ):
+        return _status.get("preflight_id") == preflight_id and bool(_status.get("submitted"))
+
+
+def _converge_terminal_steps_locked(
+    preflight_id: str,
+    *,
+    cancelled: bool,
+    timed_out: bool,
+    message: str,
+) -> list[dict]:
+    """Finish every active step without claiming unexecuted work failed.
+
+    Callers must already hold ``_lock`` (it is an RLock).  Completed steps are
+    left untouched; running steps become cancelled/timed-out markers; steps
+    that never started become skipped.  Returns the events to broadcast.
+    """
+    if cancelled:
+        running_status = "skip"
+        running_detail = "检测已取消，该步骤已中止"
+        skipped_detail = "检测已取消，未执行"
+        error_status = "skip"
+        error_detail = "检测已取消，可重新检测"
+    elif timed_out:
+        running_status = "warn"
+        running_detail = "检测未在限定时间内完成，该步骤已中止"
+        skipped_detail = "检测未在限定时间内完成，未执行"
+        error_status = "fail"
+        error_detail = message
+    else:
+        running_status = "fail"
+        running_detail = message
+        skipped_detail = "检测异常，未执行"
+        error_status = "fail"
+        error_detail = f"检测异常: {message}"
+
+    steps = dict(_status.get("steps") or {})
+    events: list[dict] = []
+    for step in EXAM_PREFLIGHT_STEP_KEYS:
+        current = dict(steps.get(step) or {})
+        current_status = current.get("status")
+        if current_status in _CONVERGED_STEP_STATUSES:
+            continue
+        if current_status == "running":
+            current.update(status=running_status, detail=running_detail)
+        else:
+            current = {"status": "skip", "detail": skipped_detail}
+        current["preflight_id"] = preflight_id
+        steps[step] = current
+        events.append({
+            "type": EXAM_PREFLIGHT_EVENT_TYPE,
+            "step": step,
+            "status": current["status"],
+            "detail": current["detail"],
+            "preflight_id": preflight_id,
+        })
+
+    error_step = {
+        "status": error_status,
+        "detail": error_detail,
+        "preflight_id": preflight_id,
+    }
+    steps["error"] = error_step
+    _status["steps"] = steps
+    events.append({
+        "type": EXAM_PREFLIGHT_EVENT_TYPE,
+        "step": "error",
+        **error_step,
+        "cancelled": cancelled,
+        "timed_out": timed_out,
+        "steps": {step: dict(value) for step, value in steps.items()},
+    })
+    return events
+
+
+def _cancel_exam_preflight(
+    preflight_id: str, message: str, *, cancelled: bool = False, timed_out: bool = False,
+) -> bool:
+    global _running
+    with _lock:
+        if not _is_current_locked(preflight_id):
             return False
+        _status["terminal_claimed"] = True
         _status["running"] = False
+        _status["cancelled"] = cancelled
+        _status["timed_out"] = timed_out
         _status["finished_at"] = time.time()
         _status["error"] = message
-        steps = dict(_status.get("steps") or {})
-        steps["error"] = {
-            "status": "fail",
-            "detail": f"检测异常: {message}",
-            "preflight_id": preflight_id,
-        }
-        _status["steps"] = steps
-        _running = False
-    broadcast(
-        {
-            "type": EXAM_PREFLIGHT_EVENT_TYPE,
-            "step": "error",
-            "status": "fail",
-            "detail": f"检测异常: {message}",
-            "preflight_id": preflight_id,
-        }
-    )
-    _log.error("EXAM_PREFLIGHT_TIMEOUT id=%s timeout_sec=%.0f", preflight_id, timeout_sec)
+        events = _converge_terminal_steps_locked(
+            preflight_id, cancelled=cancelled, timed_out=timed_out, message=message,
+        )
+        if _watchdog is not None:
+            _watchdog.cancel()
+        for event in events:
+            broadcast(event)
+    from .pipeline import cancel_answer_work
+
+    with _submission_lock:
+        submitted = _submitted_for(preflight_id)
+        try:
+            if submitted:
+                cancel_answer_work(reset_session_data=False)
+        finally:
+            with _lock:
+                if _status.get("preflight_id") == preflight_id:
+                    _running = False
     return True
 
 
+def cancel_exam_preflight() -> bool:
+    with _lock:
+        preflight_id = _status.get("preflight_id")
+    return _cancel_exam_preflight(preflight_id, "检测已取消，可重新检测", cancelled=True)
+
+
 def _schedule_exam_preflight_timeout(preflight_id: str) -> None:
-    timer = threading.Timer(
-        EXAM_PREFLIGHT_TIMEOUT_SEC,
-        _expire_exam_preflight,
-        args=(preflight_id, EXAM_PREFLIGHT_TIMEOUT_SEC),
-    )
-    timer.daemon = True
-    timer.name = "exam-preflight-timeout"
-    timer.start()
+    global _watchdog
+    with _lock:
+        if not _is_current_locked(preflight_id):
+            return
+        _watchdog = _Timer(
+            EXAM_PREFLIGHT_TIMEOUT_SEC, _expire_exam_preflight,
+            args=(preflight_id, EXAM_PREFLIGHT_TIMEOUT_SEC),
+        )
+        _watchdog.daemon = True
+        _watchdog.name = "exam-preflight-timeout"
+        _watchdog.start()
 
 
 def _new_preflight_id() -> str:
@@ -374,37 +484,48 @@ def _new_preflight_id() -> str:
 
 
 def _run_exam_preflight(preflight_id: Optional[str] = None) -> None:
-    preflight_id = preflight_id or _new_preflight_id()
-    _set_status(
-        running=True,
-        question=EXAM_PREFLIGHT_QUESTION,
-        model_name=None,
-        preflight_id=preflight_id,
-        qa_id=None,
-        steps={},
-        error=None,
-        started_at=time.time(),
-        finished_at=None,
-    )
+    if preflight_id is None:
+        preflight_id = _new_preflight_id()
+        with _lock:
+            _initialize_exam_preflight_locked(preflight_id)
+        _schedule_exam_preflight_timeout(preflight_id)
+    with _lock:
+        if not _is_current_locked(preflight_id):
+            return
+
+    def set_step(step, status, detail="", extra=None):
+        _set_step(step, status, detail, extra, generation=preflight_id)
+
     try:
         _log.info("EXAM_PREFLIGHT_START question=%r", EXAM_PREFLIGHT_QUESTION)
-        _set_step("screenshot", "running", "正在生成固定截图代码题…", {"question": EXAM_PREFLIGHT_QUESTION})
+        set_step("screenshot", "running", "正在生成固定截图代码题…", {"question": EXAM_PREFLIGHT_QUESTION})
         image_data_url = build_fixed_code_question_image_data_url()
-        _set_step("screenshot", "pass", "已生成固定截图代码题", {"question": EXAM_PREFLIGHT_QUESTION})
+        with _lock:
+            if not _is_current_locked(preflight_id):
+                return
+        set_step("screenshot", "pass", "已生成固定截图代码题", {"question": EXAM_PREFLIGHT_QUESTION})
 
         cfg = get_config()
-        _set_step("submit", "running", "正在按截图审题链路提交…", {"question": EXAM_PREFLIGHT_QUESTION})
+        set_step("submit", "running", "正在按截图审题链路提交…", {"question": EXAM_PREFLIGHT_QUESTION})
         _model_idx, model_cfg = select_exam_preflight_model(cfg)
-        _set_status(model_name=getattr(model_cfg, "name", None))
+        with _lock:
+            if not _is_current_locked(preflight_id):
+                return
+        _set_status(generation=preflight_id, model_name=getattr(model_cfg, "name", None))
         task = _exam_preflight_task(cfg, image_data_url, preflight_id)
         from .pipeline import pick_model_index, submit_answer_task
 
         if pick_model_index(task, set()) is None:
             raise RuntimeError("没有可用的识图模型，请检查启用状态与 API Key")
-        queued = submit_answer_task(task)
-        if not queued:
-            raise RuntimeError("没有可用的识图模型，请检查启用状态与 API Key")
-        _schedule_exam_preflight_timeout(preflight_id)
+        with _submission_lock:
+            with _lock:
+                if not _is_current_locked(preflight_id):
+                    return
+            queued = submit_answer_task(task)
+            if not queued:
+                raise RuntimeError("没有可用的识图模型，请检查启用状态与 API Key")
+            with _lock:
+                _status["submitted"] = True
         _set_step_unless_status(
             "submit",
             "running",
@@ -425,25 +546,35 @@ def _run_exam_preflight(preflight_id: Optional[str] = None) -> None:
         _log.info("EXAM_PREFLIGHT_QUEUED id=%s model=%s", preflight_id, getattr(model_cfg, "name", ""))
     except Exception as exc:
         _log.error("EXAM_PREFLIGHT_ERROR: %s", exc, exc_info=True)
-        _set_status(error=str(exc))
-        _set_step("error", "fail", f"检测异常: {exc}", {"preflight_id": preflight_id})
-        _finish_preflight()
+        _cancel_exam_preflight(preflight_id, str(exc))
+
+
+def _initialize_exam_preflight_locked(preflight_id: str) -> None:
+    global _running
+    _status.update(
+        running=True, terminal_claimed=False, submitted=False, cancelled=False, timed_out=False,
+        question=EXAM_PREFLIGHT_QUESTION,
+        model_name=None, preflight_id=preflight_id, qa_id=None,
+        steps={}, error=None, started_at=time.time(), finished_at=None,
+    )
+    _running = True
 
 
 def start_exam_preflight() -> Optional[str]:
-    global _running
     preflight_id = _new_preflight_id()
     with _lock:
         # A preflight submits through the real answer queue.  Never let it
         # compete with an active (including paused) interview/exam session.
         if _running or get_session().is_recording:
             return None
-        _running = True
-    thread = threading.Thread(
-        target=_run_exam_preflight,
-        args=(preflight_id,),
-        daemon=True,
-        name="exam-preflight",
-    )
-    thread.start()
+        _initialize_exam_preflight_locked(preflight_id)
+    try:
+        _schedule_exam_preflight_timeout(preflight_id)
+        thread = _Thread(
+            target=_run_exam_preflight, args=(preflight_id,), daemon=True, name="exam-preflight",
+        )
+        thread.start()
+    except Exception as exc:
+        _cancel_exam_preflight(preflight_id, str(exc))
+        raise
     return preflight_id

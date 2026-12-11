@@ -122,12 +122,46 @@ async function buildResponseErrorMessage(res: Response, fallback?: string): Prom
   return `请求失败 (${res.status}): ${detailText}`
 }
 
-async function fetchBackend(input: string, init?: RequestInit): Promise<Response> {
+export interface RequestOptions extends RequestInit {
+  timeoutMs?: number
+}
+
+async function withRequestTimeout<T>(
+  options: RequestOptions | undefined,
+  operation: (init: RequestInit) => Promise<T>,
+): Promise<T> {
+  const { signal, timeoutMs = 0, ...init } = options ?? {}
+  if (signal?.aborted) throw new DOMException('请求已取消', 'AbortError')
+  const controller = new AbortController()
+  let rejectAbort!: (reason: DOMException) => void
+  const aborted = new Promise<never>((_resolve, reject) => { rejectAbort = reject })
+  const abort = (message: string) => {
+    const error = new DOMException(message, 'AbortError')
+    controller.abort(error)
+    rejectAbort(error)
+  }
+  const onAbort = () => abort('请求已取消')
+  signal?.addEventListener('abort', onAbort, { once: true })
+  const timer = timeoutMs > 0 ? setTimeout(() => abort('请求超时，请重试'), timeoutMs) : undefined
+  try {
+    return await Promise.race([operation({ ...init, signal: controller.signal }), aborted])
+  } finally {
+    if (timer !== undefined) clearTimeout(timer)
+    signal?.removeEventListener('abort', onAbort)
+  }
+}
+
+async function fetchResponse(input: string, init: RequestInit): Promise<Response> {
   try {
     return await fetch(input, init)
-  } catch {
+  } catch (error) {
+    if (isRecord(error) && error.name === 'AbortError') throw error
     throw new Error(BACKEND_UNREACHABLE_MESSAGE)
   }
+}
+
+export async function fetchBackend(input: string, init?: RequestOptions): Promise<Response> {
+  return withRequestTimeout(init, (options) => fetchResponse(input, options))
 }
 
 export function getErrorMessage(error: unknown, fallback = '操作失败'): string {
@@ -144,17 +178,19 @@ function buildHeaders(extra?: HeadersInit): HeadersInit {
   return { ...headers, ...(extra as Record<string, string> | undefined) }
 }
 
-async function request<T = any>(url: string, opts?: RequestInit): Promise<T> {
-  const res = await fetchBackend(buildApiUrl(url), {
-    ...opts,
-    headers: buildHeaders(opts?.headers),
+export async function request<T = any>(url: string, opts?: RequestOptions): Promise<T> {
+  return withRequestTimeout(opts, async (options) => {
+    const res = await fetchResponse(buildApiUrl(url), {
+      ...options,
+      headers: buildHeaders(options.headers),
+    })
+    if (!res.ok) {
+      throw new Error(await buildResponseErrorMessage(res))
+    }
+    if (res.status === 204) return undefined as T
+    const body = await parseResponseBody(res)
+    return body as T
   })
-  if (!res.ok) {
-    throw new Error(await buildResponseErrorMessage(res))
-  }
-  if (res.status === 204) return undefined as T
-  const body = await parseResponseBody(res)
-  return body as T
 }
 
 export interface ResumeHistoryItem {
@@ -399,10 +435,12 @@ export const api = {
   preflightScenarios: () => request<{ scenarios: { id: string; label: string; question: string; recommended: boolean }[] }>('/api/preflight/scenarios'),
   preflightRun: (scenario_id: string, device_id?: number | null) =>
     request('/api/preflight/run', { method: 'POST', body: JSON.stringify({ scenario_id, device_id: device_id ?? undefined }) }),
-  preflightStatus: () => request('/api/preflight/status'),
+  preflightStatus: (options?: RequestOptions) => request('/api/preflight/status', options),
+  preflightCancel: () => request<{ ok: boolean }>('/api/assist/preflight/cancel', { method: 'POST' }),
   examPreflightRun: () =>
     request<{ ok: boolean; preflight_id: string }>('/api/exam-preflight/run', { method: 'POST', body: '{}' }),
-  examPreflightStatus: () => request('/api/exam-preflight/status'),
+  examPreflightStatus: (options?: RequestOptions) => request('/api/exam-preflight/status', options),
+  examPreflightCancel: () => request<{ ok: boolean }>('/api/assist/exam-preflight/cancel', { method: 'POST' }),
   audioOutputTest: () =>
     request<{ ok: boolean; elapsed_sec: number }>('/api/audio-test/output', { method: 'POST', body: '{}' }),
   audioInputTest: (device_id: number, duration_sec = 1.2) =>

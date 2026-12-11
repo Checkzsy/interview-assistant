@@ -536,6 +536,39 @@ describe('InterviewOverlay', () => {
     expect(screen.getByText(/return 0/)).toBeInTheDocument()
   })
 
+  it('settles a cancelled answer locally when the websocket frame is late', async () => {
+    vi.useFakeTimers()
+    try {
+      useInterviewStore.setState({
+        qaPairs: [{ ...qa, answer: '取消前的半截正文', status: 'streaming' }],
+        streamingIds: ['qa-1'],
+      })
+      useUiPrefsStore.setState({ interviewOverlayMode: 'focus', interviewOverlayShowBg: true })
+      localStorage.setItem('ia_overlay_mode', 'focus')
+      localStorage.setItem('ia_overlay_show_bg', '1')
+
+      render(<InterviewOverlay />)
+
+      await act(async () => {
+        fireEvent.click(screen.getByRole('button', { name: /^取消生成/ }))
+        await Promise.resolve()
+      })
+
+      expect(apiMock.cancelAsk).toHaveBeenCalledTimes(1)
+      expect(useInterviewStore.getState().qaPairs[0].status).toBe('streaming')
+
+      act(() => {
+        vi.advanceTimersByTime(1200)
+      })
+
+      expect(useInterviewStore.getState().qaPairs[0].status).toBe('cancelled')
+      expect(useInterviewStore.getState().streamingIds).toEqual([])
+      expect(screen.getByText('上一条回答已取消')).toBeInTheDocument()
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it('prevents duplicate focus toolbar actions while a request is in flight', async () => {
     let resolveAsk: ((value: unknown) => void) | null = null
     const pendingAsk = new Promise((resolve) => {
