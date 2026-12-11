@@ -129,6 +129,23 @@ test('desktop CI runs the packaged backend startup gate tests explicitly', () =>
   assert.match(source, /node --test[^\n]*\bverify-backend-startup\.test\.js\b/);
 });
 
+test('Windows release workflow smoke-tests soundcard import before publishing', () => {
+  const source = fs.readFileSync(workflowPath, 'utf8');
+  const distIndex = source.indexOf('npm run dist');
+  const audioIndex = source.indexOf('node verify-backend-audio.js');
+  const uploadIndex = source.indexOf('uses: actions/upload-artifact@v4');
+  const publishIndex = source.indexOf('softprops/action-gh-release');
+  assert.ok(audioIndex > distIndex, 'audio probe must run after the frozen backend is built');
+  assert.ok(uploadIndex > audioIndex, 'audio probe must precede artifact upload');
+  assert.ok(publishIndex > audioIndex, 'audio probe must precede publishing');
+  assert.match(source, /verify-backend-audio\.js --backend build\/backend/);
+});
+
+test('desktop CI runs the packaged audio gate tests explicitly', () => {
+  const source = fs.readFileSync(path.join(__dirname, '..', '.github', 'workflows', 'ci.yml'), 'utf8');
+  assert.match(source, /node --test[^\n]*\bverify-backend-audio\.test\.js\b/);
+});
+
 test('Windows release workflow gates publishing on the artifact validator', () => {
   const source = fs.readFileSync(workflowPath, 'utf8');
 

@@ -318,7 +318,7 @@ export default function PreferencesTab() {
               aria-checked={clipboardAskEnabled}
               aria-label="监听剪切板"
               onClick={() => setClipboardAskEnabled(!clipboardAskEnabled)}
-              className={`relative flex-shrink-0 w-8 h-4.5 rounded-full transition-colors ${
+              className={`relative flex-shrink-0 w-8 h-[18px] rounded-full transition-colors ${
                 clipboardAskEnabled ? 'bg-accent-green' : 'bg-bg-hover'
               }`}
             >
@@ -350,7 +350,7 @@ export default function PreferencesTab() {
               aria-checked={gestureRectEnabled}
               aria-label="两次三击框选提问"
               onClick={() => setGestureRectEnabled(!gestureRectEnabled)}
-              className={`relative flex-shrink-0 w-8 h-4.5 rounded-full transition-colors ${
+              className={`relative flex-shrink-0 w-8 h-[18px] rounded-full transition-colors ${
                 gestureRectEnabled ? 'bg-accent-green' : 'bg-bg-hover'
               }`}
             >
@@ -433,7 +433,7 @@ export default function PreferencesTab() {
                 aria-checked={protectionEnabled}
                 aria-label="屏幕共享隐身"
                 onClick={() => void toggleProtection(!protectionEnabled)}
-                className={`relative flex-shrink-0 w-8 h-4.5 rounded-full transition-colors ${
+                className={`relative flex-shrink-0 w-8 h-[18px] rounded-full transition-colors ${
                   protectionEnabled ? 'bg-accent-green' : 'bg-bg-hover'
                 }`}
               >
