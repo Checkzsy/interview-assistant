@@ -34,6 +34,7 @@ declare global {
       overlayDragEnd?: () => void
       getOverlayState?: () => Promise<(OverlayStatePayload & { visible: boolean }) | null>
       onOverlayState?: (callback: (payload: OverlayStatePayload) => void) => (() => void)
+      onCycleOverlayOpacity?: (callback: () => void) => (() => void)
       onShortcuts?: (callback: (payload: Record<string, Record<string, unknown>> | undefined) => void) => (() => void)
       onFocusTabCommand?: (callback: (direction: 'prev' | 'next') => void) => (() => void)
       onOverlayQuestionCommand?: (callback: (direction: 'prev' | 'next') => void) => (() => void)

@@ -137,7 +137,11 @@ export default function UpdateCard() {
                 className="inline-flex items-center gap-1.5 rounded-lg bg-accent-blue px-3 py-1.5 text-xs font-semibold text-white transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {state.download.status === 'downloading' ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
-                {state.download.status === 'downloading' ? `下载中 ${formatProgress(state)}` : '点击下载更新'}
+                {state.download.status === 'downloading'
+                  ? `下载中 ${formatProgress(state)}`
+                  : state.download.status === 'error'
+                    ? '重新下载更新'
+                    : '点击下载更新'}
               </button>
             ) : (
               <button

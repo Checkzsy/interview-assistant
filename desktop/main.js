@@ -128,6 +128,7 @@ let overlayPositionSaveTimer = null;
 let overlayPrewarmTimer = null;
 let updateCleanupTimer = null;
 let overlayToggleBlockedUntil = 0;
+let overlayOpacityBlockedUntil = 0;
 let lastOverlayState = {
   initialized: false,
   enabled: false,
@@ -153,7 +154,7 @@ const FRONT_REASSERT_LEVEL = 1;
 const { createTopmostWatchdog } = require('./topmost-watchdog');
 const OVERLAY_TOPMOST_INTERVAL_MS = 2000;
 const FOCUS_OVERLAY_SHORTCUT_ACTIONS = new Set(['focusPrevTab', 'focusNextTab', 'overlayScrollPrevQuestion', 'overlayScrollNextQuestion']);
-const VISIBLE_OVERLAY_SHORTCUT_ACTIONS = new Set(['cancelAnswer', 'overlayPrevQuestion', 'overlayNextQuestion', 'overlayScrollPrevAnswer', 'overlayScrollNextAnswer', 'toggleOverlayPassthrough']);
+const VISIBLE_OVERLAY_SHORTCUT_ACTIONS = new Set(['cancelAnswer', 'overlayPrevQuestion', 'overlayNextQuestion', 'overlayScrollPrevAnswer', 'overlayScrollNextAnswer', 'cycleOverlayOpacity', 'toggleOverlayPassthrough']);
 
 function applyTopMost(win) {
   if (!win || win.isDestroyed()) return;
@@ -1341,6 +1342,13 @@ const shortcutCallbacks = {
     } catch (error) {
       console.error('cancelAnswer failed:', error);
     }
+  },
+  cycleOverlayOpacity: () => {
+    // Electron may repeat a global shortcut while the key is held; debounce
+    // so one press advances the opacity cycle by one step.
+    if (Date.now() < overlayOpacityBlockedUntil) return;
+    overlayOpacityBlockedUntil = Date.now() + 250;
+    notifyMainWindow('cycle-overlay-opacity');
   },
   addMultiServerScreenShot,
   toggleInterviewOverlay: () => {

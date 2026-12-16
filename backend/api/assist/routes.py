@@ -1,6 +1,6 @@
 """Interview assist HTTP routes."""
 
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import APIRouter, HTTPException
 from fastapi.concurrency import run_in_threadpool
@@ -8,10 +8,11 @@ from pydantic import BaseModel, Field
 
 from core.config import get_config
 from core.logger import get_logger
-from core.session import get_session, snapshot_session
+from core.session import conversation_lock, get_session, snapshot_session
 from services.audio import AudioBusyError
 from .pipeline import (
     cancel_answer_work,
+    has_pending_refine,
     is_paused,
     pause_interview,
     pick_model_index,
@@ -31,6 +32,11 @@ class ManualQuestion(BaseModel):
     text: str = Field(..., max_length=10000)
     image: Optional[str] = None
     override_think_mode: Optional[bool] = None
+
+
+class RefineQuestion(BaseModel):
+    qa_id: str = Field(..., min_length=1, max_length=128)
+    action: Literal["shorter", "conversational", "structured", "regenerate"]
 
 
 class MultiServerScreenQuestion(BaseModel):
@@ -175,6 +181,37 @@ async def api_ask(body: ManualQuestion):
     if body.override_think_mode is not None:
         meta["override_think_mode"] = bool(body.override_think_mode)
     queued = submit_answer_task((text, body.image, True, src, meta))
+    if not queued:
+        raise HTTPException(503, "没有可用的答题模型，请先启用并配置至少一个模型")
+    return {"ok": True}
+
+
+@router.post("/assist/refine")
+async def api_refine(body: RefineQuestion):
+    from api.assist import streaming_registry
+    from services.llm.prompts import strip_refine_suffixes
+
+    with conversation_lock:
+        session = get_session()
+        qa = next((item for item in session.qa_pairs if item.id == body.qa_id), None)
+    if qa is None:
+        raise HTTPException(404, "原始答案不存在，可能已被清空")
+    question = strip_refine_suffixes(qa.question or "")
+    answer = (qa.answer or "").strip()
+    if not question:
+        raise HTTPException(409, "原始问题为空，无法改写")
+    if not answer:
+        raise HTTPException(409, "原始答案为空，无法改写")
+    if any(entry.get("id") == qa.id for entry in streaming_registry.snapshot()) or has_pending_refine(qa.id):
+        raise HTTPException(409, "答案仍在生成中，请稍后再试")
+    meta = {
+        "origin": "manual_refine",
+        "refine_qa_id": qa.id,
+        "refine_action": body.action,
+        "refine_original_question": question,
+        "refine_original_answer": answer,
+    }
+    queued = submit_answer_task((question, None, True, qa.source or "manual_text", meta))
     if not queued:
         raise HTTPException(503, "没有可用的答题模型，请先启用并配置至少一个模型")
     return {"ok": True}

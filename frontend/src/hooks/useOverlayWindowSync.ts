@@ -1,5 +1,5 @@
 import { useEffect, useRef } from 'react'
-import { buildOverlayStatePayload } from '@/lib/interviewOverlay'
+import { buildOverlayStatePayload, getNextOverlayOpacity } from '@/lib/interviewOverlay'
 import { useUiPrefsStore } from '@/stores/uiPrefsStore'
 
 export function useOverlayWindowSync(_isRecording: boolean, _appMode: string) {
@@ -20,6 +20,14 @@ export function useOverlayWindowSync(_isRecording: boolean, _appMode: string) {
 
   const overlaySyncUntilRef = useRef(0)
   const prevEnabledRef = useRef(interviewOverlayEnabled)
+
+  useEffect(() => {
+    const removeListener = window.electronAPI?.onCycleOverlayOpacity?.(() => {
+      const state = useUiPrefsStore.getState()
+      state.setInterviewOverlayOpacity(getNextOverlayOpacity(state.interviewOverlayOpacity))
+    })
+    return removeListener
+  }, [])
 
   useEffect(() => {
     if (!window.electronAPI?.syncOverlayWindow) return

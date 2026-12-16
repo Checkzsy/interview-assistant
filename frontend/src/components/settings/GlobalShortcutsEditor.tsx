@@ -25,6 +25,7 @@ const SHORTCUT_OPERATION_HINTS: Record<ShortcutAction, string> = {
   overlayScrollNextAnswer: '向下滚动答案（所有悬浮窗模式）',
   overlayScrollPrevQuestion: '向上滚动题目（仅专注面板）',
   overlayScrollNextQuestion: '向下滚动题目（仅专注面板）',
+  cycleOverlayOpacity: '循环切换悬浮窗不透明度（100% / 75% / 50% / 25%）',
   toggleOverlayPassthrough: '切换鼠标穿透；再次按下或显示窗口恢复鼠标交互',
   askScreenForceThink: '强制思考模式截图审题',
   askScreenForceNoThink: '强制非思考模式截图审题',
@@ -40,6 +41,7 @@ const OVERLAY_VISIBLE_ACTIONS = new Set<ShortcutAction>([
   'overlayNextQuestion',
   'overlayScrollPrevAnswer',
   'overlayScrollNextAnswer',
+  'cycleOverlayOpacity',
   'toggleOverlayPassthrough',
 ])
 

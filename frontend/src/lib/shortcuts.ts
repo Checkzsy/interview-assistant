@@ -14,6 +14,7 @@ export type ShortcutAction =
   | 'overlayScrollNextAnswer'
   | 'overlayScrollPrevQuestion'
   | 'overlayScrollNextQuestion'
+  | 'cycleOverlayOpacity'
   | 'toggleOverlayPassthrough'
   | 'askScreenForceThink'
   | 'askScreenForceNoThink'
@@ -149,6 +150,14 @@ export const defaultShortcuts: Record<ShortcutAction, ShortcutConfig> = {
     defaultKey: 'CommandOrControl+Shift+Right',
     label: '题目向下滚动',
     category: '专注面板',
+    status: 'available',
+  },
+  cycleOverlayOpacity: {
+    action: 'cycleOverlayOpacity',
+    key: 'CommandOrControl+Shift+O',
+    defaultKey: 'CommandOrControl+Shift+O',
+    label: '循环切换悬浮窗不透明度',
+    category: '悬浮窗',
     status: 'available',
   },
   toggleOverlayPassthrough: {

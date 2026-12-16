@@ -769,6 +769,23 @@ def submit_answer_task(task: TaskPayload) -> bool:
     return True
 
 
+def has_pending_refine(qa_id: str) -> bool:
+    if not qa_id:
+        return False
+
+    def _targets(qa_task: TaskPayload) -> bool:
+        task_dict = task_meta(qa_task)
+        return (
+            task_dict.get("origin") == "manual_refine"
+            and str(task_dict.get("refine_qa_id") or "") == qa_id
+        )
+
+    with _dispatch_lock:
+        if any(_targets(task) for task, _seq, _tv in _pending):
+            return True
+        return any(_targets(task) for _model_idx, task in _in_flight_tasks.values())
+
+
 # ---------------------------------------------------------------------------
 # ASR question group handling
 # ---------------------------------------------------------------------------

@@ -64,6 +64,16 @@ export const INTERVIEW_OVERLAY_STORAGE_KEYS = {
   maxLines: 'ia_overlay_max_lines',
 } as const
 
+export const OVERLAY_OPACITY_LEVELS = [1, 0.75, 0.5, 0.25] as const
+
+export function getNextOverlayOpacity(current: number): number {
+  const value = Number.isFinite(current) ? current : 1
+  return (
+    OVERLAY_OPACITY_LEVELS.find((level) => level < value - 0.001) ??
+    OVERLAY_OPACITY_LEVELS[0]
+  )
+}
+
 export const INTERVIEW_OVERLAY_STORAGE_KEY_SET = new Set<string>(Object.values(INTERVIEW_OVERLAY_STORAGE_KEYS))
 
 export function isOverlayMode(value: unknown): value is OverlayMode {

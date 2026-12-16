@@ -113,6 +113,13 @@ const DEFAULT_SHORTCUTS = {
     label: '悬浮窗题目向下滚动',
     category: '专注面板',
   },
+  cycleOverlayOpacity: {
+    action: 'cycleOverlayOpacity',
+    key: 'CommandOrControl+Shift+O',
+    defaultKey: 'CommandOrControl+Shift+O',
+    label: '循环切换悬浮窗不透明度',
+    category: '悬浮窗',
+  },
   toggleOverlayPassthrough: {
     action: 'toggleOverlayPassthrough',
     key: 'CommandOrControl+1',

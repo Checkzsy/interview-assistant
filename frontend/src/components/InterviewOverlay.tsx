@@ -9,9 +9,11 @@ import {
   warnInterviewOverlaySyncIssue,
 } from '@/lib/interviewOverlay'
 import { getShortcutDisplay } from '@/lib/shortcuts'
+import { stopAnswerSpeech } from '@/lib/answerSpeech'
 import { useInterviewStore } from '@/stores/configStore'
 import { useShortcutsStore } from '@/stores/shortcutsStore'
 import { useUiPrefsStore } from '@/stores/uiPrefsStore'
+import AnswerRefineActions from '@/components/AnswerRefineActions'
 
 const CANCEL_SETTLE_FALLBACK_MS = 1200
 
@@ -79,6 +81,18 @@ export default function InterviewOverlay() {
       window.clearTimeout(cancelSettleTimerRef.current)
       cancelSettleTimerRef.current = null
     }
+  }, [])
+
+  useEffect(() => {
+    if (!enabled || !overlayVisible) stopAnswerSpeech()
+  }, [enabled, overlayVisible])
+
+  useEffect(() => {
+    const onVisibilityChange = () => {
+      if (document.hidden) stopAnswerSpeech()
+    }
+    document.addEventListener('visibilitychange', onVisibilityChange)
+    return () => document.removeEventListener('visibilitychange', onVisibilityChange)
   }, [])
 
   // The overlay is a standalone entry point (it does not mount App's
@@ -450,6 +464,7 @@ export default function InterviewOverlay() {
       {activeVisionVerify && <OverlayVisionVerify verify={activeVisionVerify} />}
       <OverlayMarkdown content={overlayAnswerSlice.text} />
       {isStreaming && <span className="ov-caret" />}
+      {displayedQa && <AnswerRefineActions key={displayedQa.id} qa={displayedQa} isStreaming={isStreaming} />}
     </div>
   ) : (
     <span className="ov-standby-hint" style={{ fontSize: `${answerFontSize}px` }}>
@@ -541,6 +556,7 @@ export default function InterviewOverlay() {
                   emptyHint={activeSection.isGenerating ? '正在生成这个分区…' : '当前回答还没有拆出这个分区。'}
                 />
                 {isStreaming && <span className="ov-caret" />}
+                {displayedQa && <AnswerRefineActions key={displayedQa.id} qa={displayedQa} isStreaming={isStreaming} />}
               </div>
             ) : (
               <span className="ov-standby-hint" style={{ fontSize: `${answerFontSize}px` }}>

@@ -44,6 +44,11 @@ contextBridge.exposeInMainWorld('electronAPI', {
     ipcRenderer.on('overlay-state', wrapped);
     return () => ipcRenderer.removeListener('overlay-state', wrapped);
   },
+  onCycleOverlayOpacity: (listener) => {
+    const wrapped = () => listener();
+    ipcRenderer.on('cycle-overlay-opacity', wrapped);
+    return () => ipcRenderer.removeListener('cycle-overlay-opacity', wrapped);
+  },
   onShortcuts: (listener) => {
     const wrapped = (_event, payload) => listener(payload);
     ipcRenderer.on('shortcuts-state', wrapped);

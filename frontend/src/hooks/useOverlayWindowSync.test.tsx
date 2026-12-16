@@ -12,6 +12,13 @@ function setupElectronAPI() {
   const getWindowState = vi.fn(() => Promise.resolve({ visible: false, alwaysOnTop: false, contentProtection: true }))
   const onOverlayState = vi.fn(() => () => {})
   const destroyOverlay = vi.fn(() => Promise.resolve({ ok: true }))
+  let cycleOverlayOpacityListener: (() => void) | null = null
+  const onCycleOverlayOpacity = vi.fn((listener: () => void) => {
+    cycleOverlayOpacityListener = listener
+    return () => {
+      cycleOverlayOpacityListener = null
+    }
+  })
 
   ;(window as unknown as { electronAPI: unknown }).electronAPI = {
     syncOverlayWindow,
@@ -20,9 +27,19 @@ function setupElectronAPI() {
     getWindowState,
     onOverlayState,
     destroyOverlay,
+    onCycleOverlayOpacity,
   }
 
-  return { syncOverlayWindow, hideWindow, showWindow, getWindowState, onOverlayState, destroyOverlay }
+  return {
+    syncOverlayWindow,
+    hideWindow,
+    showWindow,
+    getWindowState,
+    onOverlayState,
+    destroyOverlay,
+    onCycleOverlayOpacity,
+    fireCycle: () => cycleOverlayOpacityListener?.(),
+  }
 }
 
 function Harness({ isRecording, appMode }: { isRecording: boolean; appMode: string }) {
@@ -253,4 +270,24 @@ describe('useOverlayWindowSync', () => {
 
     expect(api.showWindow).not.toHaveBeenCalled()
   })
+  it('cycles overlay opacity in 100/75/50/25 order when the shortcut IPC fires', async () => {
+    const api = setupElectronAPI()
+    useUiPrefsStore.setState({ interviewOverlayEnabled: true, interviewOverlayOpacity: 1 })
+    render(<Harness isRecording={false} appMode="assist" />)
+    api.syncOverlayWindow.mockClear()
+
+    await act(async () => {
+      api.fireCycle()
+    })
+    expect(useUiPrefsStore.getState().interviewOverlayOpacity).toBe(0.75)
+    expect(api.syncOverlayWindow).toHaveBeenLastCalledWith(expect.objectContaining({ opacity: 0.75 }))
+
+    for (const expected of [0.5, 0.25, 1]) {
+      await act(async () => {
+        api.fireCycle()
+      })
+      expect(useUiPrefsStore.getState().interviewOverlayOpacity).toBe(expected)
+    }
+  })
+
 })
