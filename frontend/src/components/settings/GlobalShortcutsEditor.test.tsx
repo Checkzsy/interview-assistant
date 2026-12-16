@@ -50,7 +50,7 @@ describe('GlobalShortcutsEditor', () => {
     expect(screen.getByText('注册失败')).toBeInTheDocument()
     expect(screen.getByText('当前组合注册失败，请更换快捷键后重试')).toBeInTheDocument()
     expect(screen.getAllByText('需在专注面板展开时生效')).toHaveLength(4)
-    expect(screen.getAllByText('需悬浮窗已显示时生效')).toHaveLength(5)
+    expect(screen.getAllByText('需悬浮窗已显示时生效')).toHaveLength(6)
   })
 
   it('keeps native status and shows which shortcut conflicts after merging state', async () => {

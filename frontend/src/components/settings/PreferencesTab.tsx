@@ -589,7 +589,9 @@ export default function PreferencesTab() {
               <br />
               按
               <kbd className="px-1 py-0.5 bg-bg-hover rounded text-[9px]">{getShortcutDisplay(shortcuts.toggleOverlayPassthrough?.key ?? 'CommandOrControl+1')}</kbd>
-              切换鼠标穿透,点击落到下层窗口; 再按一次、托盘菜单取消勾选或显示主窗口即可恢复交互。
+              切换鼠标穿透,点击落到下层窗口; 再按一次、托盘菜单取消勾选或显示主窗口即可恢复交互。按
+              <kbd className="px-1 py-0.5 bg-bg-hover rounded text-[9px]">{getShortcutDisplay(shortcuts.cycleOverlayOpacity?.key ?? 'CommandOrControl+Shift+O')}</kbd>
+              循环切换悬浮窗不透明度（100% / 75% / 50% / 25%）。
             </p>
           </>
         )}

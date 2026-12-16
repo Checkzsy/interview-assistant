@@ -26,6 +26,12 @@ from services.llm import (
     postprocess_answer_for_mode,
 )
 from api.assist.scheduler import TaskPayload
+from services.llm.prompts import (
+    REFINE_ACTION_LABELS,
+    build_refine_system_prompt,
+    build_refine_user_message,
+    strip_refine_suffixes,
+)
 
 
 @dataclass(frozen=True)
@@ -754,6 +760,229 @@ def _process_question_parallel(
         # 卡住不恢复的场景由前端 handleCancelAsk 的超时兜底处理。
         deps.logger.info("ANSWER_CANCEL_BEFORE_START id=%s", qa_id)
         deps.mark_seq_skipped(seq)
+        return
+
+    refine_action = str(meta.get("refine_action") or "")
+    if refine_action:
+        original_question = strip_refine_suffixes(
+            str(meta.get("refine_original_question") or question_text or "")
+        )
+        original_answer = str(meta.get("refine_original_answer") or "")
+        display_question = f"{original_question} · {REFINE_ACTION_LABELS.get(refine_action, refine_action)}"
+        prompt_mode = PROMPT_MODE_MANUAL_TEXT
+        try:
+            system_prompt = build_refine_system_prompt(refine_action)
+            user_message = build_refine_user_message(refine_action, original_question, original_answer)
+        except Exception as exc:
+            deps.error_logger.error(
+                "REFINE_PROMPT_BUILD_FAIL id=%s action=%s: %s",
+                qa_id,
+                refine_action,
+                exc,
+                exc_info=True,
+            )
+            _broadcast(
+                {
+                    "type": "answer_error",
+                    "id": qa_id,
+                    "stage": "generation",
+                    "message": "无法开始改写，请稍后重试。",
+                }
+            )
+            deps.mark_seq_skipped(seq)
+            return
+        messages_for_llm = [{"role": "user", "content": user_message}]
+        streaming_registry.register(
+            qa_id,
+            display_question,
+            source,
+            model_cfg.name,
+            is_active=lambda: deps.is_session_current(sess_v) and not deps.abort_check(),
+        )
+        _broadcast(
+            {
+                "type": "answer_start",
+                "id": qa_id,
+                "question": display_question,
+                "source": source,
+                "model_name": model_cfg.name,
+                "model_index": model_idx,
+                "meta": {"refine_action": refine_action, "refine_qa_id": meta.get("refine_qa_id")},
+            }
+        )
+        raw_full_answer = ""
+        full_think = ""
+        stream_sanitizer = create_answer_stream_sanitizer(prompt_mode)
+        gen_start = time.monotonic()
+        first_token_mono: Optional[float] = None
+        chunk_buffer: list[str] = []
+        batch_size = 5
+        try:
+            for chunk_type, chunk_text in chat_stream_single_model(
+                model_cfg,
+                messages_for_llm,
+                system_prompt=system_prompt,
+                abort_check=deps.abort_check,
+                override_max_tokens=_max_tokens_for_prompt(prompt_mode, cfg),
+            ):
+                if deps.abort_check():
+                    break
+                if chunk_type == "think":
+                    full_think += chunk_text
+                    _broadcast(
+                        {"type": "answer_think_chunk", "id": qa_id, "chunk": chunk_text}
+                    )
+                else:
+                    if first_token_mono is None and chunk_text:
+                        first_token_mono = time.monotonic()
+                    raw_full_answer += chunk_text
+                    clean_chunk = stream_sanitizer.push(chunk_text)
+                    if clean_chunk:
+                        chunk_buffer.append(clean_chunk)
+                        if len(chunk_buffer) >= batch_size:
+                            _broadcast(
+                                {
+                                    "type": "answer_chunk",
+                                    "id": qa_id,
+                                    "chunk": "".join(chunk_buffer),
+                                }
+                            )
+                            chunk_buffer.clear()
+            if chunk_buffer:
+                _broadcast(
+                    {
+                        "type": "answer_chunk",
+                        "id": qa_id,
+                        "chunk": "".join(chunk_buffer),
+                    }
+                )
+                chunk_buffer.clear()
+        except Exception as exc:
+            deps.error_logger.error(
+                "LLM stream error id=%s: %s",
+                qa_id,
+                exc,
+                exc_info=not isinstance(exc, LLMError),
+            )
+            if chunk_buffer:
+                _broadcast(
+                    {
+                        "type": "answer_chunk",
+                        "id": qa_id,
+                        "chunk": "".join(chunk_buffer),
+                    }
+                )
+            tail = stream_sanitizer.finish()
+            if tail:
+                _broadcast({"type": "answer_chunk", "id": qa_id, "chunk": tail})
+            message = exc.user_msg if isinstance(exc, LLMError) else "生成答案失败，请稍后重试。"
+            _broadcast(
+                {
+                    "type": "answer_error",
+                    "id": qa_id,
+                    "stage": "generation",
+                    "message": message,
+                }
+            )
+            deps.mark_seq_skipped(seq)
+            return
+
+        gen_elapsed = (time.monotonic() - gen_start) * 1000
+        first_token_ms = (
+            (first_token_mono - gen_start) * 1000 if first_token_mono else gen_elapsed
+        )
+        if deps.abort_check():
+            deps.logger.info("ANSWER_CANCEL id=%s after=%.0fms", qa_id, gen_elapsed)
+            _broadcast({"type": "answer_cancelled", "id": qa_id})
+            deps.mark_seq_skipped(seq)
+            return
+        tail = stream_sanitizer.finish()
+        if tail:
+            _broadcast({"type": "answer_chunk", "id": qa_id, "chunk": tail})
+        full_answer = postprocess_answer_for_mode(raw_full_answer, prompt_mode)
+        if not full_answer.strip():
+            deps.error_logger.warning(
+                "ANSWER_EMPTY id=%s model=%s source=%s think_len=%d raw_len=%d",
+                qa_id,
+                model_cfg.name,
+                source,
+                len(full_think),
+                len(raw_full_answer),
+            )
+            _broadcast(
+                {
+                    "type": "answer_error",
+                    "id": qa_id,
+                    "stage": "generation",
+                    "message": "模型未返回有效答案，请重试或更换模型。",
+                }
+            )
+            deps.mark_seq_skipped(seq)
+            return
+
+        def _commit_refine():
+            pre_qa_len = 0
+            try:
+                if not deps.is_session_current(sess_v):
+                    streaming_registry.clear(qa_id)
+                    return
+                with conversation_lock:
+                    session = get_session()
+                    pre_qa_len = len(session.qa_pairs)
+                    session.add_qa(
+                        display_question,
+                        full_answer,
+                        qa_id=qa_id,
+                        source=source,
+                        model_name=model_cfg.name,
+                    )
+                _broadcast(
+                    {
+                        "type": "answer_done",
+                        "id": qa_id,
+                        "question": display_question,
+                        "answer": full_answer,
+                        "think": full_think,
+                        "model_name": model_cfg.name,
+                        "first_token_ms": int(first_token_ms),
+                        "total_ms": int(gen_elapsed),
+                    }
+                )
+                stats = get_token_stats()
+                _broadcast(
+                    {
+                        "type": "token_update",
+                        "prompt": stats["prompt"],
+                        "completion": stats["completion"],
+                        "total": stats["total"],
+                        "by_model": stats.get("by_model", {}),
+                    }
+                )
+            except Exception as exc:
+                with conversation_lock:
+                    session = get_session()
+                    if len(session.qa_pairs) > pre_qa_len:
+                        session.qa_pairs.pop()
+                deps.error_logger.error(
+                    "_commit_refine failed for id=%s seq=%d: %s",
+                    qa_id,
+                    seq,
+                    exc,
+                    exc_info=True,
+                )
+                _broadcast(
+                    {
+                        "type": "answer_error",
+                        "id": qa_id,
+                        "stage": "persistence",
+                        "message": "答案保存失败",
+                    }
+                )
+                deps.mark_seq_skipped(seq)
+            finally:
+                streaming_registry.clear(qa_id)
+
+        deps.flush_commit(seq, _commit_refine)
         return
 
     written_exam = bool(getattr(cfg, "written_exam_mode", False))

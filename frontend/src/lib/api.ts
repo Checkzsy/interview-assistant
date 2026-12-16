@@ -431,6 +431,8 @@ export const api = {
   clear: () => request('/api/clear', { method: 'POST' }),
   ask: (text: string, image?: string) =>
     request('/api/ask', { method: 'POST', body: JSON.stringify({ text, image }) }),
+  refineAnswer: (qaId: string, action: 'shorter' | 'conversational' | 'structured' | 'regenerate') =>
+    request('/api/assist/refine', { method: 'POST', body: JSON.stringify({ qa_id: qaId, action }) }),
   cancelAsk: () => request('/api/ask/cancel', { method: 'POST' }),
   preflightScenarios: () => request<{ scenarios: { id: string; label: string; question: string; recommended: boolean }[] }>('/api/preflight/scenarios'),
   preflightRun: (scenario_id: string, device_id?: number | null) =>

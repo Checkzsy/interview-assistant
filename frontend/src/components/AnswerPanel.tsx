@@ -4,6 +4,7 @@ import { useInterviewStore, QAPair } from '@/stores/configStore'
 import { useUiPrefsStore } from '@/stores/uiPrefsStore'
 import KbReferenceBanner from '@/components/kb/KbReferenceBanner'
 import type { ColorSchemeId } from '@/lib/colorScheme'
+import AnswerRefineActions from '@/components/AnswerRefineActions'
 
 const SoundTest = lazy(() => import('./SoundTest'))
 const WrittenExamTest = lazy(() => import('./WrittenExamTest'))
@@ -227,6 +228,7 @@ const QACard = memo(function QACard({ qa, isStreaming, stream, colorScheme, anim
             </div>
             <KbReferenceBanner qaId={qa.id} />
             {renderAnswerBody(qa, isStreaming, stream, colorScheme)}
+            <AnswerRefineActions qa={qa} isStreaming={isStreaming} />
           </div>
         </div>
       </div>
@@ -255,7 +257,8 @@ const QACard = memo(function QACard({ qa, isStreaming, stream, colorScheme, anim
         <div className="w-7 h-7 rounded-xl bg-gradient-to-br from-accent-green/25 to-emerald-500/15 flex items-center justify-center flex-shrink-0 mt-0.5 ring-1 ring-accent-green/15">
           <span className="text-accent-green text-xs font-bold">A</span>
         </div>
-        <div className="flex-1 min-w-0 md:max-h-[280px] overflow-y-auto overflow-x-hidden rounded-xl bg-bg-tertiary/15 p-3">
+        <div className="flex-1 min-w-0">
+          <div className="md:max-h-[280px] overflow-y-auto overflow-x-hidden rounded-xl bg-bg-tertiary/15 p-3">
           <div className="flex flex-wrap items-center gap-1.5 mb-1">
             {qa.modelLabel && (
               <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-bg-tertiary text-text-muted border border-bg-hover/60 font-medium">
@@ -275,6 +278,8 @@ const QACard = memo(function QACard({ qa, isStreaming, stream, colorScheme, anim
           </div>
           <KbReferenceBanner qaId={qa.id} />
           {renderAnswerBody(qa, isStreaming, stream, colorScheme)}
+          </div>
+          <AnswerRefineActions qa={qa} isStreaming={isStreaming} />
         </div>
       </div>
     </div>

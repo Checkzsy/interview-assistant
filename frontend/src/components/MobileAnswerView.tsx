@@ -5,6 +5,7 @@ import { useUiPrefsStore } from '@/stores/uiPrefsStore'
 import type { MobileAnswerFontSize } from '@/stores/uiPrefsStore'
 import { useInterviewWS } from '@/hooks/useInterviewWS'
 import AnswerMarkdownContent from './AnswerMarkdownContent'
+import AnswerRefineActions from './AnswerRefineActions'
 
 const FONT_SIZE_STEPS: MobileAnswerFontSize[] = [15, 16, 18]
 
@@ -251,6 +252,7 @@ export default function MobileAnswerView() {
                   {latest.isThinking ? '思考中…' : '生成中…'}
                 </p>
               )}
+              <AnswerRefineActions key={latest.id} qa={latest} isStreaming={streaming} />
             </section>
           )}
         </div>

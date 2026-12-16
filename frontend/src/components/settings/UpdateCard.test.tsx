@@ -79,7 +79,7 @@ describe('UpdateCard', () => {
     setElectronAPI()
     render(<UpdateCard />)
     await waitFor(() => expect(screen.getByText(/发现新版本 v1\.2\.0/)).toBeInTheDocument())
-    expect(screen.getByRole('button', { name: /点击下载更新/ })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /重新下载更新/ })).toBeInTheDocument()
     expect(screen.getAllByText(/安装包校验失败，请重新下载/).length).toBeGreaterThan(0)
   })
 
