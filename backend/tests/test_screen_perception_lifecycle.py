@@ -32,7 +32,11 @@ def test_successful_empty_ocr_clears_service_error(monkeypatch):
             raise OcrUnavailableError("OCR unavailable")
         return ""
 
-    svc = ScreenPerceptionService(ocr_fn=ocr, vision_fn=lambda _image: "")
+    svc = ScreenPerceptionService(
+        ocr_fn=ocr,
+        capture_fn=lambda _region, _edge: "image",
+        vision_fn=lambda _image: "",
+    )
     svc._enabled = True
     svc._generation = 1
     svc.poll_once(generation=1)
