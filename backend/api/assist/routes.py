@@ -12,6 +12,7 @@ from core.session import conversation_lock, get_session, snapshot_session
 from services.audio import AudioBusyError
 from .pipeline import (
     cancel_answer_work,
+    has_active_answer_work,
     has_pending_refine,
     is_paused,
     pause_interview,
@@ -503,3 +504,43 @@ async def api_audio_test_input_stop():
 @router.get("/session")
 async def api_session():
     return snapshot_session()
+
+
+class ScreenPerceptionSetting(BaseModel):
+    enabled: bool
+
+
+def _submit_auto_screen_answer(text: str) -> bool | None:
+    """屏幕感知识别出的题目 → 文本答题任务。"""
+    if is_paused() or has_active_answer_work():
+        return None
+    task = (text, None, True, "auto_screen", {"origin": "auto_screen"})
+    if pick_model_index(task, set()) is None:
+        return False
+    return bool(submit_answer_task(task))
+
+
+@router.get("/screen-perception")
+async def api_screen_perception_status():
+    from services.screen_perception import screen_perception_service
+
+    thread = getattr(screen_perception_service, "_thread", None)
+    return {
+        "ok": True,
+        "enabled": screen_perception_service.enabled,
+        "running": bool(thread and thread.is_alive()),
+        "pending_restart": bool(getattr(screen_perception_service, "_pending_restart", False)),
+        "error": screen_perception_service.error,
+    }
+
+
+@router.post("/screen-perception")
+async def api_screen_perception(body: ScreenPerceptionSetting):
+    from services.screen_perception import screen_perception_service
+
+    if body.enabled:
+        screen_perception_service.configure(submit=_submit_auto_screen_answer)
+    ok = await run_in_threadpool(screen_perception_service.set_enabled, body.enabled)
+    if body.enabled and not ok:
+        raise HTTPException(503, f"无法启用屏幕感知: {screen_perception_service.error}")
+    return {"ok": True, "enabled": screen_perception_service.enabled}

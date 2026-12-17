@@ -491,6 +491,19 @@ export const api = {
       method: 'POST',
       body: JSON.stringify({ enabled }),
     }),
+  /** 开关：屏幕文本感知（本地 OCR + 视觉兜底，稳定题目自动作答） */
+  getScreenPerceptionStatus: () => request<{
+    ok: boolean
+    enabled: boolean
+    running: boolean
+    pending_restart: boolean
+    error: string
+  }>('/api/screen-perception'),
+  setScreenPerceptionEnabled: (enabled: boolean) =>
+    request<{ ok: boolean; enabled: boolean }>('/api/screen-perception', {
+      method: 'POST',
+      body: JSON.stringify({ enabled }),
+    }),
   getSttStatus: () => request<SttStatusPayload>('/api/stt/status'),
   checkModelsHealth: () => request('/api/models/health', { method: 'POST' }),
   /** 当前各模型健康状态（检测中/可用/不可用） */

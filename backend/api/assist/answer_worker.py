@@ -10,7 +10,7 @@ from typing import Any, Callable, Optional
 
 from api.assist import streaming_registry
 from core.config import get_config
-from core.session import get_session, conversation_lock
+from core.session import get_session, conversation_lock, wrap_untrusted_screen_text
 from services.stt import classify_followup, normalize_transcription_for_analysis
 from services.llm import (
     PROMPT_MODE_ASR_REALTIME,
@@ -707,6 +707,16 @@ def _process_question_parallel(
     qa_id: str,
 ):
     question_text, image, manual_input, source, meta = task
+    question_text = str(question_text or "")
+    try:
+        screen_prompt_cap = max(1, int(getattr(get_config(), "screen_perception_max_text_chars", 4000)))
+    except Exception:
+        screen_prompt_cap = 4000
+    prompt_text = (
+        wrap_untrusted_screen_text(question_text, max_chars=screen_prompt_cap)
+        if source == "auto_screen"
+        else question_text
+    )
     exam_preflight_id = str(meta.get("exam_preflight_id") or "") if meta.get("exam_preflight") else ""
 
     def _broadcast(data: dict) -> None:
@@ -768,11 +778,16 @@ def _process_question_parallel(
             str(meta.get("refine_original_question") or question_text or "")
         )
         original_answer = str(meta.get("refine_original_answer") or "")
+        llm_original_question = (
+            wrap_untrusted_screen_text(original_question, max_chars=screen_prompt_cap)
+            if source == "auto_screen"
+            else original_question
+        )
         display_question = f"{original_question} · {REFINE_ACTION_LABELS.get(refine_action, refine_action)}"
         prompt_mode = PROMPT_MODE_MANUAL_TEXT
         try:
             system_prompt = build_refine_system_prompt(refine_action)
-            user_message = build_refine_user_message(refine_action, original_question, original_answer)
+            user_message = build_refine_user_message(refine_action, llm_original_question, original_answer)
         except Exception as exc:
             deps.error_logger.error(
                 "REFINE_PROMPT_BUILD_FAIL id=%s action=%s: %s",
@@ -1023,12 +1038,12 @@ def _process_question_parallel(
 
     if images:
         user_for_llm: Any = [
-            {"type": "text", "text": question_text},
+            {"type": "text", "text": prompt_text},
         ]
         for data_url in images:
             user_for_llm.append({"type": "image_url", "image_url": {"url": data_url}})
     else:
-        user_for_llm = question_text
+        user_for_llm = prompt_text
 
     with conversation_lock:
         session_ref = get_session()
@@ -1079,6 +1094,11 @@ def _process_question_parallel(
 
     is_followup = False
     followup_needs_bridge = False
+    last_qa_question = (
+        wrap_untrusted_screen_text(last_qa.question, max_chars=screen_prompt_cap)
+        if last_qa and getattr(last_qa, "source", "") == "auto_screen"
+        else (last_qa.question if last_qa else "")
+    )
     if (
         not written_exam
         and not images
@@ -1095,16 +1115,16 @@ def _process_question_parallel(
             prev_answer_summary = _context_excerpt(last_qa.answer, prev_answer_budget)
         if not followup_needs_bridge:
             user_for_llm = (
-                f"[追问上下文] 上一个问题：{last_qa.question}\n"
+                f"[追问上下文] 上一个问题：{last_qa_question}\n"
                 "当前追问已经自带比较完整的对象、条件和要问点。只把上一轮当作主题锚点，"
                 "不要重复上一轮助手建议答案，也不要硬套候选人上一轮项目细节、示例或量化结果。\n\n"
-                f"现在面试官追问：{question_text}"
+                f"现在面试官追问：{prompt_text}"
             )
         elif not candidate_context_enabled:
             user_for_llm = (
-                f"[追问上下文] 上一个问题：{last_qa.question}\n"
+                f"[追问上下文] 上一个问题：{last_qa_question}\n"
                 f"你上次回答的要点：{prev_answer_summary}\n\n"
-                f"现在面试官追问：{question_text}"
+                f"现在面试官追问：{prompt_text}"
             )
         else:
             actual_block = (
@@ -1113,13 +1133,13 @@ def _process_question_parallel(
                 else "候选人麦克风转写：未启用或未捕获到；本轮按旧逻辑仅参考助手建议答案。\n"
             )
             user_for_llm = (
-                f"[追问上下文] 上一个问题：{last_qa.question}\n"
+                f"[追问上下文] 上一个问题：{last_qa_question}\n"
                 f"{actual_block}"
                 f"助手上一轮建议答案（参考候选人可能听到过的答题方向，不代表候选人照读）：{prev_answer_summary}\n"
                 "追问回答规则：以当前面试官追问和会议音频识别出的题意为主；"
                 "候选人麦克风转写用于理解上一轮回答大意，但不要当作逐字稿。"
                 "如果转写内容明显识别错、与当前追问冲突或不自然，请降权使用，不要强行套入。\n\n"
-                f"现在面试官追问：{question_text}"
+                f"现在面试官追问：{prompt_text}"
             )
     elif (
         should_use_candidate_context
@@ -1128,12 +1148,12 @@ def _process_question_parallel(
         and _candidate_background_matches_current_question(question_text, last_qa, actual_spoken_answer)
     ):
         user_for_llm = (
-            f"[候选人回答辅助背景] 上一个问题：{last_qa.question}\n"
+            f"[候选人回答辅助背景] 上一个问题：{last_qa_question}\n"
             f"候选人上一轮麦克风转写（可能有识别误差）：{actual_spoken_answer[:candidate_max_chars]}\n"
             "使用规则：这段转写可帮助延续候选人上一轮回答的大意、项目线索和技术关键词；"
             "以当前面试官问题为主，如果当前问题与上一轮无关，或转写明显不准，请忽略或弱化它。"
             "不得假设候选人照读了助手上一轮建议答案，也不要把转写当成逐字事实。\n\n"
-            f"现在面试官问题：{question_text}"
+            f"现在面试官问题：{prompt_text}"
         )
 
     if prompt_mode == PROMPT_MODE_ASR_REALTIME and is_followup:
@@ -1147,18 +1167,18 @@ def _process_question_parallel(
             if user_for_llm and isinstance(user_for_llm[0], dict) and user_for_llm[0].get("type") == "text":
                 user_for_llm[0] = {
                     **user_for_llm[0],
-                    "text": f"{written_followup_context}\n\n[当前截图/题面]\n{question_text}",
+                    "text": f"{written_followup_context}\n\n[当前截图/题面]\n{prompt_text}",
                 }
             else:
                 user_for_llm.insert(
                     0,
                     {
                         "type": "text",
-                        "text": f"{written_followup_context}\n\n[当前截图/题面]\n{question_text}",
+                        "text": f"{written_followup_context}\n\n[当前截图/题面]\n{prompt_text}",
                     },
                 )
         else:
-            user_for_llm = f"{written_followup_context}\n\n[当前题面]\n{question_text}"
+            user_for_llm = f"{written_followup_context}\n\n[当前题面]\n{prompt_text}"
 
     with conversation_lock:
         session_ref.close_candidate_answer_window()
@@ -1444,11 +1464,12 @@ def _process_question_parallel(
         pre_qa_len = len(session.qa_pairs)
         try:
             with conversation_lock:
+                user_source = {"source": source} if source == "auto_screen" else {}
                 if images:
                     suffix = f" [图片已省略 x{len(images)}]"
-                    session.add_user_message(question_text + suffix)
+                    session.add_user_message(question_text + suffix, **user_source)
                 else:
-                    session.add_user_message(question_text)
+                    session.add_user_message(question_text, **user_source)
                 session.add_assistant_message(full_answer)
                 session.add_qa(
                     display_question,

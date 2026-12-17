@@ -86,6 +86,55 @@ export default function App() {
     }
   }, [gestureRectEnabled, setGestureRectEnabled])
 
+  // 屏幕文本感知：启动时读取后端状态，只有用户改动偏好时才写回
+  const screenPerceptionEnabled = useUiPrefsStore((s) => s.screenPerceptionEnabled)
+  const setScreenPerceptionEnabled = useUiPrefsStore((s) => s.setScreenPerceptionEnabled)
+  const screenPerceptionRequestSeq = useRef(0)
+  const screenPerceptionLastValue = useRef(screenPerceptionEnabled)
+  const screenPerceptionServerValue = useRef<boolean | null>(null)
+  useEffect(() => {
+    let cancelled = false
+    const requestSeq = ++screenPerceptionRequestSeq.current
+    api.getScreenPerceptionStatus().then((status) => {
+      if (cancelled || requestSeq !== screenPerceptionRequestSeq.current) return
+      screenPerceptionServerValue.current = status.enabled
+      screenPerceptionLastValue.current = status.enabled
+      setScreenPerceptionEnabled(status.enabled)
+    }).catch((error) => {
+      if (cancelled || requestSeq !== screenPerceptionRequestSeq.current) return
+      useInterviewStore
+        .getState()
+        .pushToast(error instanceof Error ? error.message : '无法读取屏幕感知状态', 'error')
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [setScreenPerceptionEnabled])
+  useEffect(() => {
+    if (screenPerceptionLastValue.current === screenPerceptionEnabled) return
+    const previousValue = screenPerceptionLastValue.current
+    screenPerceptionLastValue.current = screenPerceptionEnabled
+    let cancelled = false
+    const requestSeq = ++screenPerceptionRequestSeq.current
+    api.setScreenPerceptionEnabled(screenPerceptionEnabled).then((result) => {
+      if (cancelled || requestSeq !== screenPerceptionRequestSeq.current) return
+      screenPerceptionServerValue.current = result.enabled
+      screenPerceptionLastValue.current = result.enabled
+      setScreenPerceptionEnabled(result.enabled)
+    }).catch((error) => {
+      if (cancelled || requestSeq !== screenPerceptionRequestSeq.current) return
+      useInterviewStore
+        .getState()
+        .pushToast(error instanceof Error ? error.message : '无法切换屏幕感知', 'error')
+      const revertValue = screenPerceptionServerValue.current ?? previousValue
+      screenPerceptionLastValue.current = revertValue
+      setScreenPerceptionEnabled(revertValue)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [screenPerceptionEnabled, setScreenPerceptionEnabled])
+
   const [sessionPopoverOpen, setSessionPopoverOpen] = useState(false)
   const [moduleMenuOpen, setModuleMenuOpen] = useState(false)
   const modelChangeSavingRef = useRef(false)

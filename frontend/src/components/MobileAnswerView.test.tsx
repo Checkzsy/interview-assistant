@@ -6,6 +6,8 @@ import { __UI_PREFS_TEST_KEYS, useUiPrefsStore } from '@/stores/uiPrefsStore'
 import MobileAnswerView from './MobileAnswerView'
 
 vi.mock('@/hooks/useInterviewWS', () => ({ useInterviewWS: vi.fn() }))
+const apiMock = vi.hoisted(() => ({ askFromServerScreen: vi.fn() }))
+vi.mock('@/lib/api', () => ({ api: apiMock }))
 
 function pair(overrides: Partial<QAPair>): QAPair {
   return {
@@ -304,5 +306,34 @@ describe('MobileAnswerView reading size, immersion and layout', () => {
     const history = screen.getByTestId('mobile-answer-history')
     expect(history.className).toContain('hidden')
     expect(history.className).toContain('md:block')
+  })
+
+  it('captures the computer screen from the mobile view', async () => {
+    let resolveCapture!: () => void
+    const pending = new Promise<void>((resolve) => {
+      resolveCapture = resolve
+    })
+    apiMock.askFromServerScreen.mockReturnValueOnce(pending)
+    render(<MobileAnswerView />)
+
+    const button = screen.getByRole('button', { name: '电脑截屏' })
+    fireEvent.click(button)
+    expect(apiMock.askFromServerScreen).toHaveBeenCalledTimes(1)
+    expect(button).toBeDisabled()
+    expect(button).toHaveTextContent('正在截取电脑屏幕')
+
+    await act(async () => {
+      resolveCapture()
+    })
+    expect(button).toBeEnabled()
+  })
+
+  it('shows an error when capturing the computer screen fails', async () => {
+    apiMock.askFromServerScreen.mockRejectedValueOnce(new Error('请至少配置一个支持识图的模型'))
+    render(<MobileAnswerView />)
+
+    fireEvent.click(screen.getByRole('button', { name: '电脑截屏' }))
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('请至少配置一个支持识图的模型')
   })
 })

@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState } from 'react'
-import { AlertTriangle, Ban } from 'lucide-react'
+import { AlertTriangle, Ban, Camera } from 'lucide-react'
 import { useInterviewStore } from '@/stores/configStore'
 import { useUiPrefsStore } from '@/stores/uiPrefsStore'
 import type { MobileAnswerFontSize } from '@/stores/uiPrefsStore'
 import { useInterviewWS } from '@/hooks/useInterviewWS'
 import AnswerMarkdownContent from './AnswerMarkdownContent'
 import AnswerRefineActions from './AnswerRefineActions'
+import { api } from '@/lib/api'
 
 const FONT_SIZE_STEPS: MobileAnswerFontSize[] = [15, 16, 18]
 
@@ -27,6 +28,21 @@ export default function MobileAnswerView() {
   const followRef = useRef(true)
   const [immersive, setImmersive] = useState(false)
   const [showJumpToLatest, setShowJumpToLatest] = useState(false)
+  const [capturing, setCapturing] = useState(false)
+  const [captureError, setCaptureError] = useState('')
+
+  const handleCapture = async () => {
+    if (capturing) return
+    setCapturing(true)
+    setCaptureError('')
+    try {
+      await api.askFromServerScreen()
+    } catch (error) {
+      setCaptureError(error instanceof Error ? error.message : '电脑截屏失败')
+    } finally {
+      setCapturing(false)
+    }
+  }
 
   const latest = qaPairs.length > 0 ? qaPairs[qaPairs.length - 1] : null
   const history = qaPairs.slice(0, -1).slice(-5).reverse()
@@ -177,6 +193,22 @@ export default function MobileAnswerView() {
               </button>
             )}
           </div>
+
+          <button
+            type="button"
+            aria-label="电脑截屏"
+            disabled={capturing}
+            onClick={handleCapture}
+            className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-md border border-bg-tertiary bg-bg-secondary px-3 text-sm font-medium text-text-primary disabled:opacity-50"
+          >
+            <Camera className="h-4 w-4" aria-hidden="true" />
+            {capturing ? '正在截取电脑屏幕…' : '电脑截屏'}
+          </button>
+          {captureError && (
+            <p role="alert" className="text-xs text-accent-red">
+              {captureError}
+            </p>
+          )}
 
           {!latest && (
             <p data-testid="mobile-answer-empty" className="py-16 text-center text-sm text-text-muted">

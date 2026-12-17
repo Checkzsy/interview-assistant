@@ -9,6 +9,7 @@ from .prompts import (
     build_system_prompt,
     create_answer_stream_sanitizer,
     postprocess_answer_for_mode,
+    SCREEN_PERCEPTION_PROMPT,
 )
 
 from .streaming import (
@@ -47,6 +48,7 @@ __all__ = [
     "has_vision_model",
     "vision_extract_text",
     "RESUME_VISION_PROMPT",
+    "SCREEN_PERCEPTION_PROMPT",
     "get_token_stats",
     "_add_tokens",
     "_token_stats",
