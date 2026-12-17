@@ -24,6 +24,7 @@ const ASSIST_TRANSCRIPT_COLLAPSED_KEY = 'ia_assist_transcript_collapsed'
 const APP_MODE_KEY = 'ia_app_mode'
 const CLIPBOARD_ASK_KEY = 'ia_clipboard_ask_enabled'
 const GESTURE_RECT_KEY = 'ia_gesture_rect_enabled'
+const SCREEN_PERCEPTION_KEY = 'ia_screen_perception_enabled'
 const MOBILE_ANSWER_FONT_SIZE_KEY = 'ia_mobile_answer_font_size'
 
 export type MobileAnswerFontSize = 15 | 16 | 18
@@ -50,6 +51,7 @@ export const __UI_PREFS_TEST_KEYS = {
   overlayMaxLines: INTERVIEW_OVERLAY_STORAGE_KEYS.maxLines,
   clipboardAskEnabled: CLIPBOARD_ASK_KEY,
   gestureRectEnabled: GESTURE_RECT_KEY,
+  screenPerceptionEnabled: SCREEN_PERCEPTION_KEY,
   mobileAnswerFontSize: MOBILE_ANSWER_FONT_SIZE_KEY,
 }
 
@@ -288,6 +290,14 @@ function readGestureRectEnabled(): boolean {
   }
 }
 
+function readScreenPerceptionEnabled(): boolean {
+  try {
+    return localStorage.getItem(SCREEN_PERCEPTION_KEY) === '1'
+  } catch {
+    return false
+  }
+}
+
 function persistOverlayPref(key: string, value: string) {
   try {
     localStorage.setItem(key, value)
@@ -323,6 +333,8 @@ interface UiPrefsState {
   setClipboardAskEnabled: (enabled: boolean) => void
   gestureRectEnabled: boolean
   setGestureRectEnabled: (enabled: boolean) => void
+  screenPerceptionEnabled: boolean
+  setScreenPerceptionEnabled: (enabled: boolean) => void
   mobileAnswerFontSize: MobileAnswerFontSize
   setMobileAnswerFontSize: (size: MobileAnswerFontSize) => void
 
@@ -384,6 +396,7 @@ export const useUiPrefsStore = create<UiPrefsState>((set) => ({
   assistTranscriptCollapsed: readAssistTranscriptCollapsed(),
   clipboardAskEnabled: readClipboardAskEnabled(),
   gestureRectEnabled: readGestureRectEnabled(),
+  screenPerceptionEnabled: readScreenPerceptionEnabled(),
   mobileAnswerFontSize: readMobileAnswerFontSize(),
 
   interviewOverlayEnabled: readOverlayEnabled(),
@@ -452,6 +465,14 @@ export const useUiPrefsStore = create<UiPrefsState>((set) => ({
       /* ignore */
     }
     set((state) => (state.gestureRectEnabled === enabled ? state : { gestureRectEnabled: enabled }))
+  },
+  setScreenPerceptionEnabled: (enabled) => {
+    try {
+      localStorage.setItem(SCREEN_PERCEPTION_KEY, enabled ? '1' : '0')
+    } catch {
+      /* ignore */
+    }
+    set((state) => (state.screenPerceptionEnabled === enabled ? state : { screenPerceptionEnabled: enabled }))
   },
   setAssistTranscriptCollapsed: (collapsed) => {
     try {

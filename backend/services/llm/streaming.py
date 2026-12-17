@@ -169,7 +169,12 @@ def get_client_for_model(model_cfg) -> OpenAI:
 def has_vision_model() -> bool:
     cfg = get_config()
     for m in cfg.models:
-        if m.supports_vision and m.api_key and m.api_key not in ("", "sk-your-api-key-here"):
+        if (
+            m.supports_vision
+            and bool(getattr(m, "enabled", True))
+            and m.api_key
+            and m.api_key not in ("", "sk-your-api-key-here")
+        ):
             return True
     return False
 
@@ -206,11 +211,16 @@ def _vision_via_http(model_cfg, messages: list[dict]) -> str:
     return (data.get("choices", [{}])[0].get("message", {}).get("content") or "").strip()
 
 
-def vision_extract_text(image_base64_list: list[str]) -> str:
+def vision_extract_text(image_base64_list: list[str], prompt: str = RESUME_VISION_PROMPT) -> str:
     cfg = get_config()
     model = None
     for m in cfg.models:
-        if m.supports_vision and m.api_key and m.api_key not in ("", "sk-your-api-key-here"):
+        if (
+            m.supports_vision
+            and bool(getattr(m, "enabled", True))
+            and m.api_key
+            and m.api_key not in ("", "sk-your-api-key-here")
+        ):
             model = m
             break
     if not model:
@@ -220,7 +230,7 @@ def vision_extract_text(image_base64_list: list[str]) -> str:
             "\u7684\u6a21\u578b\u53ca API Key \u540e\u518d\u8bd5\uff1b"
             "\u6216\u6539\u4e3a\u4e0a\u4f20 DOCX / TXT \u683c\u5f0f\u7684\u7b80\u5386\u3002"
         )
-    parts: list[dict] = [{"type": "text", "text": RESUME_VISION_PROMPT}]
+    parts: list[dict] = [{"type": "text", "text": prompt}]
     for b64 in image_base64_list:
         if b64.startswith("data:"):
             img_url = b64

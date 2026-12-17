@@ -14,6 +14,14 @@ const apiMock = vi.hoisted(() => ({
   updateConfig: vi.fn(),
   askFromServerScreen: vi.fn(),
   setGestureRectEnabled: vi.fn(() => Promise.resolve({ ok: true, enabled: false })),
+  getScreenPerceptionStatus: vi.fn(() => Promise.resolve({
+    ok: true,
+    enabled: false,
+    running: false,
+    pending_restart: false,
+    error: '',
+  })),
+  setScreenPerceptionEnabled: vi.fn(() => Promise.resolve({ ok: true, enabled: false })),
 }))
 
 function deferred<T>() {
@@ -358,7 +366,7 @@ describe('Window control buttons', () => {
       isPaused: false,
       wsConnected: true,
     } as any)
-    useUiPrefsStore.setState({ appMode: 'assist', gestureRectEnabled: false })
+    useUiPrefsStore.setState({ appMode: 'assist', gestureRectEnabled: false, screenPerceptionEnabled: false })
     apiMock.getConfig.mockResolvedValue({
       models: [{ name: 'demo', supports_vision: false }],
       active_model: 0,
@@ -454,6 +462,73 @@ describe('Window control buttons', () => {
 
     await waitFor(() => {
       expect(apiMock.setGestureRectEnabled).toHaveBeenCalledWith(false)
+    })
+  })
+
+  it('syncs screen perception preference from the backend on launch without posting', async () => {
+    apiMock.getScreenPerceptionStatus.mockResolvedValueOnce({
+      ok: true,
+      enabled: true,
+      running: true,
+      pending_restart: false,
+      error: '',
+    })
+
+    render(<App />)
+
+    await waitFor(() => {
+      expect(useUiPrefsStore.getState().screenPerceptionEnabled).toBe(true)
+    })
+    expect(apiMock.getScreenPerceptionStatus).toHaveBeenCalledOnce()
+    expect(apiMock.setScreenPerceptionEnabled).not.toHaveBeenCalled()
+  })
+
+  it('posts an explicit screen perception toggle and syncs the server result', async () => {
+    apiMock.setScreenPerceptionEnabled.mockResolvedValueOnce({ ok: true, enabled: false })
+
+    render(<App />)
+    await waitFor(() => expect(apiMock.getScreenPerceptionStatus).toHaveBeenCalledOnce())
+
+    act(() => useUiPrefsStore.getState().setScreenPerceptionEnabled(true))
+
+    await waitFor(() => {
+      expect(apiMock.setScreenPerceptionEnabled).toHaveBeenCalledWith(true)
+      expect(useUiPrefsStore.getState().screenPerceptionEnabled).toBe(false)
+    })
+  })
+
+  it('ignores a screen perception status response that arrives after a user toggle', async () => {
+    const status = deferred<{
+      ok: boolean
+      enabled: boolean
+      running: boolean
+      pending_restart: boolean
+      error: string
+    }>()
+    apiMock.getScreenPerceptionStatus.mockReturnValueOnce(status.promise)
+    apiMock.setScreenPerceptionEnabled.mockResolvedValueOnce({ ok: true, enabled: true })
+
+    render(<App />)
+    act(() => useUiPrefsStore.getState().setScreenPerceptionEnabled(true))
+    await waitFor(() => expect(apiMock.setScreenPerceptionEnabled).toHaveBeenCalledWith(true))
+    await act(async () => {
+      status.resolve({ ok: true, enabled: false, running: false, pending_restart: false, error: '' })
+      await status.promise
+    })
+
+    expect(useUiPrefsStore.getState().screenPerceptionEnabled).toBe(true)
+  })
+
+  it('reverts screen perception preference when an explicit toggle is rejected', async () => {
+    apiMock.setScreenPerceptionEnabled.mockRejectedValueOnce(new Error('屏幕感知不可用'))
+
+    render(<App />)
+    await waitFor(() => expect(apiMock.getScreenPerceptionStatus).toHaveBeenCalledOnce())
+    act(() => useUiPrefsStore.getState().setScreenPerceptionEnabled(true))
+
+    await waitFor(() => {
+      expect(apiMock.setScreenPerceptionEnabled).toHaveBeenCalledWith(true)
+      expect(useUiPrefsStore.getState().screenPerceptionEnabled).toBe(false)
     })
   })
 

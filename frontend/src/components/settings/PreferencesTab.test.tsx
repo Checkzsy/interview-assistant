@@ -303,6 +303,20 @@ describe('PreferencesTab', () => {
     expect(screen.getByText(/可能反而引起注意/)).toBeInTheDocument()
   })
 
+  it('documents screen perception defaults and data flow accurately', () => {
+    render(<PreferencesTab />)
+
+    const description = screen.getByText(/定时截取配置的屏幕区域/).closest('p') as HTMLElement
+    expect(description).toHaveTextContent('默认关闭')
+    expect(description).toHaveTextContent('Windows 使用本地 OCR')
+    expect(description).toHaveTextContent('OCR 结果为空或本地 OCR 不可用')
+    expect(description).toHaveTextContent('已启用视觉模型')
+    expect(description).toHaveTextContent('把截图发送给该视觉模型服务商')
+    expect(description).toHaveTextContent('识别出的文本会发送给当前答题模型')
+    expect(description).toHaveTextContent('非 Windows 平台没有本地 OCR')
+    expect(description).toHaveTextContent('仅当存在已启用的视觉模型时才会发送截图')
+  })
+
   it('offers the off-by-default triple-click rectangle gesture on desktop', () => {
     ;(window as unknown as { electronAPI: unknown }).electronAPI = {}
     useUiPrefsStore.setState({ gestureRectEnabled: false })

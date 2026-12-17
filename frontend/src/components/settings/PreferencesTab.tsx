@@ -5,6 +5,7 @@ import {
   LayoutGrid,
   ClipboardPaste,
   MousePointer2,
+  ScanEye,
   AlignVerticalSpaceAround,
   Monitor,
   PenLine,
@@ -112,6 +113,8 @@ export default function PreferencesTab() {
   const setClipboardAskEnabled = useUiPrefsStore((s) => s.setClipboardAskEnabled)
   const gestureRectEnabled = useUiPrefsStore((s) => s.gestureRectEnabled)
   const setGestureRectEnabled = useUiPrefsStore((s) => s.setGestureRectEnabled)
+  const screenPerceptionEnabled = useUiPrefsStore((s) => s.screenPerceptionEnabled)
+  const setScreenPerceptionEnabled = useUiPrefsStore((s) => s.setScreenPerceptionEnabled)
   const shortcuts = useShortcutsStore((s) => s.shortcuts)
 
   const [scrollBottomPx, setScrollBottomPx] = useState(40)
@@ -365,6 +368,33 @@ export default function PreferencesTab() {
         {!window.electronAPI && (
           <p className="mt-1 text-[10px] text-text-muted">鼠标手势仅在桌面客户端可用。</p>
         )}
+      </Section>
+
+      <Section title="屏幕感知" icon={<ScanEye className="w-3.5 h-3.5" />} keywords="屏幕 感知 OCR 自动 识别 题目 文本 截图 perception screen ocr">
+        <div className="flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <span className="text-xs font-medium text-text-primary">自动感知屏幕文本</span>
+            <p className="mt-1 text-[10px] leading-relaxed text-text-secondary">
+              默认关闭。定时截取配置的屏幕区域：Windows 使用本地 OCR 识别屏幕文本；仅当 OCR 结果为空或本地 OCR 不可用、且已启用视觉模型时，才会把截图发送给该视觉模型服务商兜底识别；识别出的文本会发送给当前答题模型。非 Windows 平台没有本地 OCR，仅当存在已启用的视觉模型时才会发送截图。检测到稳定且新的题目后自动提交作答。
+            </p>
+          </div>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={screenPerceptionEnabled}
+            aria-label="自动感知屏幕文本"
+            onClick={() => setScreenPerceptionEnabled(!screenPerceptionEnabled)}
+            className={`relative flex-shrink-0 w-8 h-[18px] rounded-full transition-colors ${
+              screenPerceptionEnabled ? 'bg-accent-green' : 'bg-bg-hover'
+            }`}
+          >
+            <span
+              className={`absolute top-0.5 w-3.5 h-3.5 rounded-full bg-white transition-all ${
+                screenPerceptionEnabled ? 'left-[18px]' : 'left-0.5'
+              }`}
+            />
+          </button>
+        </div>
       </Section>
 
       {/* ── 2. 悬浮提示窗（含截图区域、笔试模式） ── */}

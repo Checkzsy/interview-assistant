@@ -115,6 +115,12 @@ async def lifespan(app: FastAPI):
         _log.debug("Resume auto-restore skipped: %s", e)
     yield
     _log.info("SHUTDOWN cleaning up")
+    try:
+        from services.screen_perception import screen_perception_service
+
+        await asyncio.to_thread(screen_perception_service.shutdown)
+    except Exception as e:
+        _log.debug("screen perception shutdown skipped: %s", e)
     assist.stop_interview_loop()
     assist.shutdown_background_workers()
     assist.stop_translate_worker()

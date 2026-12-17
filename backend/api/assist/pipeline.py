@@ -698,6 +698,10 @@ def _answer_work_idle() -> bool:
     return not pending and not in_flight and not commits
 
 
+def has_active_answer_work() -> bool:
+    return not _answer_work_idle()
+
+
 def _wait_for_answer_work_idle(timeout_sec: float) -> bool:
     deadline = time.monotonic() + max(0.0, timeout_sec)
     while time.monotonic() < deadline:

@@ -213,6 +213,27 @@ describe('uiPrefsStore gesture rect preference', () => {
   })
 })
 
+describe('uiPrefsStore screen perception preference', () => {
+  beforeEach(() => {
+    localStorage.clear()
+    useUiPrefsStore.setState({ screenPerceptionEnabled: false })
+  })
+
+  it('is off by default', () => {
+    expect(useUiPrefsStore.getState().screenPerceptionEnabled).toBe(false)
+  })
+
+  it('persists the opt-in and the opt-out', () => {
+    useUiPrefsStore.getState().setScreenPerceptionEnabled(true)
+    expect(useUiPrefsStore.getState().screenPerceptionEnabled).toBe(true)
+    expect(localStorage.getItem(__UI_PREFS_TEST_KEYS.screenPerceptionEnabled)).toBe('1')
+
+    useUiPrefsStore.getState().setScreenPerceptionEnabled(false)
+    expect(useUiPrefsStore.getState().screenPerceptionEnabled).toBe(false)
+    expect(localStorage.getItem(__UI_PREFS_TEST_KEYS.screenPerceptionEnabled)).toBe('0')
+  })
+})
+
 describe('uiPrefsStore mobile answer font size', () => {
   beforeEach(() => {
     localStorage.clear()

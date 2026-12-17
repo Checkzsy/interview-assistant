@@ -219,6 +219,9 @@ class AppConfig(BaseModel):
     screen_capture_region: str = "left_half"
     # 截图送入识图模型前的最长边限制；0=不缩放。默认 1600 兼顾题面可读性与 token/带宽。
     screen_capture_max_long_edge: int = 1600
+    # 自动屏幕感知的视觉模型截图兜底最短调用间隔（秒）。
+    screen_vision_cooldown_sec: float = 30.0
+    screen_perception_max_text_chars: int = 4000
     # 多图截图判题：最后一次截图后等待多少秒再提交整批图片
     multi_screen_capture_idle_sec: float = 10.0
     # 笔试模式：截屏后选择题直接输出答案，编程题直接输出代码，不做分析
