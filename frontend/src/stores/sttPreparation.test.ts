@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import { useInterviewStore } from './configStore'
+import { isStaleSttLegacyMessage, type SttSliceState } from './slices/sttSlice'
 
 const snapshot = (overrides: Record<string, unknown> = {}) => ({
   runtime_id: 'rt-1',
@@ -22,6 +23,55 @@ const state = (overrides: Record<string, unknown> = {}) => ({
   error: null,
   roles: ['main'],
   ...overrides,
+})
+
+describe('legacy STT message freshness', () => {
+  const current = (overrides: Partial<SttSliceState> = {}) => ({
+    ...useInterviewStore.getState(),
+    sttPreparation: snapshot({ revision: 2 }),
+    sttLastAcceptedPreparation: snapshot({ revision: 2 }),
+    sttRetiredRuntimes: [],
+    sttConfigVersion: 'v2',
+    ...overrides,
+  })
+
+  it('rejects retired and mismatched runtimes', () => {
+    expect(isStaleSttLegacyMessage(current(), { runtime_id: 'rt-old' })).toBe(true)
+    expect(isStaleSttLegacyMessage(current({ sttRetiredRuntimes: ['rt-1'] }), { runtime_id: 'rt-1' })).toBe(true)
+    expect(isStaleSttLegacyMessage(current(), { runtime_id: 'rt-2' })).toBe(true)
+  })
+
+  it('rejects lower revisions but accepts equal or higher revisions', () => {
+    expect(isStaleSttLegacyMessage(current(), { runtime_id: 'rt-1', preparation_revision: 1 })).toBe(true)
+    expect(isStaleSttLegacyMessage(current(), { runtime_id: 'rt-1', preparation_revision: 2 })).toBe(false)
+    expect(isStaleSttLegacyMessage(current(), { runtime_id: 'rt-1', preparation_revision: 3 })).toBe(false)
+    expect(isStaleSttLegacyMessage(current(), { runtime_id: 'rt-1' })).toBe(false)
+  })
+
+  it('rejects mismatched config versions only after a version is known', () => {
+    expect(isStaleSttLegacyMessage(current(), { config_version: 'v1' })).toBe(true)
+    expect(isStaleSttLegacyMessage(current(), { config_version: 'v2' })).toBe(false)
+    expect(isStaleSttLegacyMessage(current({ sttConfigVersion: '' }), { config_version: 'v1' })).toBe(false)
+    expect(isStaleSttLegacyMessage(current(), {})).toBe(false)
+  })
+
+  it('falls back to the last accepted runtime after a null snapshot', () => {
+    const sttPreparation = snapshot({ runtime_id: null, revision: 0 })
+    const sttLastAcceptedPreparation = snapshot({ revision: 2 })
+    const afterNull = current({ sttPreparation, sttLastAcceptedPreparation })
+
+    expect(isStaleSttLegacyMessage(afterNull, { runtime_id: 'rt-old' })).toBe(true)
+    expect(isStaleSttLegacyMessage(afterNull, { runtime_id: 'rt-1', preparation_revision: 1 })).toBe(true)
+    expect(isStaleSttLegacyMessage(afterNull, { runtime_id: 'rt-1', preparation_revision: 2 })).toBe(false)
+  })
+
+  it('does not reject runtime or revision metadata before any runtime is known', () => {
+    const noRuntime = current({
+      sttPreparation: snapshot({ runtime_id: null, revision: 0 }),
+      sttLastAcceptedPreparation: null,
+    })
+    expect(isStaleSttLegacyMessage(noRuntime, { runtime_id: 'rt-1', preparation_revision: 1 })).toBe(false)
+  })
 })
 
 describe('stt preparation snapshot sync', () => {

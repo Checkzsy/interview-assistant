@@ -193,13 +193,14 @@ def test_saved_provider_reconciliation_releases_obsolete_pending_roles(monkeypat
         whisper_preload=preload, candidate_asr_enabled=False,
     )
     monkeypatch.setattr(core_config, "get_config", lambda: cfg)
+    monkeypatch.setattr(common_router, "get_config", lambda: cfg)
     factory.request_prepare("small", "zh", consumer="fallback")
     assert started.wait(1)
     factory.request_prepare("base", "auto", consumer="fallback")
     factory.request_prepare("medium", "en", consumer="main")
     factory.request_prepare("large-v3", "en", consumer="candidate")
     try:
-        common_router._reconcile_stt_preparation(cfg)
+        common_router._reconcile_stt_preparation()
         snapshot = factory.get_preparation_snapshot()
         assert {tuple(state["key"]) for state in snapshot["pending"]} == expected
         assert not any("candidate" in state["roles"] for state in snapshot["states"])
@@ -209,7 +210,11 @@ def test_saved_provider_reconciliation_releases_obsolete_pending_roles(monkeypat
             assert not any("main" in state["roles"] for state in snapshot["states"])
     finally:
         release.set()
-    _wait(lambda: factory.get_preparation_snapshot()["active"] is None)
+    def drained():
+        snapshot = factory.get_preparation_snapshot()
+        return snapshot["active"] is None and not snapshot["pending"]
+
+    _wait(drained)
     assert calls[0] == ("small", "zh")
     assert set(calls[1:]) == expected
 

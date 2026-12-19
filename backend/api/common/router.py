@@ -10,12 +10,13 @@ from pydantic import BaseModel, ValidationError
 
 from core.auth import get_token, is_auth_disabled, is_loopback_host
 from core.config import (
-    get_config, update_config,
+    get_config, update_config, config_update_transaction,
     POSITION_OPTIONS, LANGUAGE_OPTIONS, WHISPER_MODEL_OPTIONS, STT_PROVIDER_OPTIONS,
-    SCREEN_CAPTURE_REGION_OPTIONS, stt_config_fingerprint,
+    SCREEN_CAPTURE_REGION_OPTIONS,
     normalize_llm_max_tokens, normalize_llm_temperature,
 )
 from core.env import env_int
+from core.logger import get_logger
 from core.net_info import resolve_lan_ip
 from services.audio import list_devices_with_platform
 from services.stt import get_stt_engine
@@ -24,10 +25,12 @@ from services.stt.model_files import bundled_model_sizes, whisper_model_states
 from services.stt.factory import (
     WhisperInferenceBusy,
     get_preparation_snapshot,
+    get_preparation_snapshot_with_version,
+    get_preparation_version_stamp,
     get_ready,
-    preload_whisper_fallback,
-    release_prepare_consumer,
+    reconcile_preparation,
     request_prepare,
+    run_preparation_actions,
     transcribe_whisper_for_test,
 )
 from api.common.config_payload import build_config_payload
@@ -48,6 +51,7 @@ from services.storage.resume_history import (
     update_entry_summary,
 )
 
+_log = get_logger("common.router")
 router = APIRouter()
 _stt_test_lock = threading.Lock()
 
@@ -58,6 +62,10 @@ _RESUME_UPLOAD_CHUNK = 1 * 1024 * 1024
 
 def _has_enabled_model(models: list) -> bool:
     return any(bool(getattr(model, "enabled", True)) for model in models)
+
+
+def _committed_config_version() -> str:
+    return get_preparation_version_stamp(cfg_getter=get_config)["config_version"]
 
 
 class SttTestRequest(BaseModel):
@@ -255,7 +263,10 @@ def _list_remote_models(api_base_url: str, api_key: str) -> dict:
 
 @router.get("/config")
 async def api_get_config():
-    return build_config_payload(get_config())
+    payload = build_config_payload(get_config())
+    if "stt_config_version" in payload:
+        payload["stt_config_version"] = _committed_config_version()
+    return payload
 
 
 _LEGACY_STT_PROVIDER_MAP = {"iflytek": "generic"}
@@ -433,47 +444,36 @@ async def api_update_config(body: ConfigUpdate):
         if "kb_asr_deadline_ms" in d:
             d["kb_asr_deadline_ms"] = max(20, min(1000, int(d["kb_asr_deadline_ms"])))
 
-        await run_in_threadpool(update_config, d)
+        await run_in_threadpool(_apply_config_update, d)
     except HTTPException:
         raise
     except (TypeError, ValueError, ValidationError) as e:
         raise HTTPException(400, str(e)) from e
-    _reconcile_stt_preparation(get_config())
     # 返回更新后的完整配置，而不是简单的 {ok: True}
-    return build_config_payload(get_config())
+    payload = build_config_payload(get_config())
+    if "stt_config_version" in payload:
+        payload["stt_config_version"] = _committed_config_version()
+    return payload
 
 
-def _reconcile_stt_preparation(cfg) -> None:
+def _apply_config_update(d: dict) -> None:
+    """Serialize save + reconcile on one worker thread; run actions after unlock."""
+    try:
+        with config_update_transaction():
+            update_config(d)
+            actions = _reconcile_stt_preparation(defer=True)
+    except BaseException:
+        try:
+            _reconcile_stt_preparation()
+        except Exception:
+            _log.exception("STT preparation compensation failed after config save error")
+        raise
+    run_preparation_actions(actions)
+
+
+def _reconcile_stt_preparation(*, defer: bool = False):
     """Point the managed preparation lane at the saved selection; never load here."""
-    if getattr(cfg, "stt_provider", "whisper") == "whisper":
-        release_prepare_consumer("fallback")
-        request_prepare(
-            getattr(cfg, "whisper_model", "base") or "base",
-            getattr(cfg, "whisper_language", "auto") or "auto",
-            consumer="main",
-        )
-    else:
-        release_prepare_consumer("main")
-        if getattr(cfg, "whisper_preload", False):
-            preload_whisper_fallback()
-        else:
-            release_prepare_consumer("fallback")
-    if not bool(getattr(cfg, "candidate_asr_enabled", False)):
-        release_prepare_consumer("candidate")
-        return
-    candidate_provider = getattr(cfg, "candidate_stt_provider", "whisper") or "whisper"
-    if candidate_provider in ("doubao", "generic") and not bool(
-        getattr(cfg, "candidate_remote_stt_enabled", False)
-    ):
-        candidate_provider = "whisper"
-    if candidate_provider != "whisper":
-        release_prepare_consumer("candidate")
-        return
-    request_prepare(
-        getattr(cfg, "candidate_whisper_model", "") or getattr(cfg, "whisper_model", "base") or "base",
-        getattr(cfg, "candidate_whisper_language", "") or getattr(cfg, "whisper_language", "auto") or "auto",
-        consumer="candidate",
-    )
+    return reconcile_preparation(cfg_getter=get_config, defer=defer)
 
 
 @router.get("/network-info")
@@ -640,8 +640,7 @@ async def api_stt_status():
 
 def _stt_status_payload():
     cfg = get_config()
-    version = stt_config_fingerprint(cfg)
-    preparation = get_preparation_snapshot()
+    preparation, version = get_preparation_snapshot_with_version(cfg_getter=get_config)
     try:
         engine = get_stt_engine()
         return {
@@ -726,10 +725,10 @@ async def api_stt_test(body: Optional[SttTestRequest] = None):
     loop for a download, and only transcribe once the target is ready.
     """
     cfg = get_config()
-    version = stt_config_fingerprint(cfg)
+    version = _committed_config_version()
     protocol = body is not None
     if protocol and body.provider is not None and body.provider != cfg.stt_provider:
-        return {"ok": False, "stale": True, "config_version": version, "detail": "STT 配置已变更，请重新保存后测试"}
+        return {"ok": False, "stale": True, "config_version": _committed_config_version(), "detail": "STT 配置已变更，请重新保存后测试"}
     if cfg.stt_provider == "iflytek":
         return {"ok": False, "detail": "讯飞 STT 已下线，请改为通用 ASR 或 Whisper"}
     if cfg.stt_provider == "doubao":
@@ -751,7 +750,7 @@ async def api_stt_test(body: Optional[SttTestRequest] = None):
         return await _legacy_stt_test()
 
     if body.config_version is not None and body.config_version != version:
-        return {"ok": False, "stale": True, "config_version": version, "detail": "STT 配置已变更，请重新保存后测试"}
+        return {"ok": False, "stale": True, "config_version": _committed_config_version(), "detail": "STT 配置已变更，请重新保存后测试"}
     snapshot = get_preparation_snapshot()
     whisper_target: Optional[tuple[str, str]] = None
     engine = None
@@ -763,13 +762,13 @@ async def api_stt_test(body: Optional[SttTestRequest] = None):
         if (body.model is not None and body.model != configured[0]) or (
             body.language is not None and body.language != configured[1]
         ):
-            return {"ok": False, "stale": True, "config_version": version, "detail": "STT 配置已变更，请重新保存后测试"}
+            return {"ok": False, "stale": True, "config_version": _committed_config_version(), "detail": "STT 配置已变更，请重新保存后测试"}
         whisper_target = (body.model or configured[0], body.language or configured[1])
     if body.attempt_id and body.attempt_id not in {
         state.get("attempt_id") for state in snapshot.get("states") or []
         if tuple(state.get("key") or []) == whisper_target
     }:
-        return {"ok": False, "stale": True, "config_version": version, "detail": "准备任务已被替换，请重试"}
+        return {"ok": False, "stale": True, "config_version": _committed_config_version(), "detail": "准备任务已被替换，请重试"}
     if whisper_target is not None:
         state = request_prepare(*whisper_target, consumer="main", retry=body.retry) or {}
         engine = get_ready(*whisper_target)
@@ -777,7 +776,7 @@ async def api_stt_test(body: Optional[SttTestRequest] = None):
             return {
                 "ok": False,
                 "pending": False,
-                "config_version": version,
+                "config_version": _committed_config_version(),
                 "state": state,
                 "detail": str(state.get("error") or "模型准备失败，请重试")[:200],
             }
@@ -785,7 +784,7 @@ async def api_stt_test(body: Optional[SttTestRequest] = None):
             return {
                 "ok": False,
                 "pending": True,
-                "config_version": version,
+                "config_version": _committed_config_version(),
                 "attempt_id": state.get("attempt_id"),
                 "state": state,
             }
@@ -793,7 +792,7 @@ async def api_stt_test(body: Optional[SttTestRequest] = None):
         try:
             engine = get_stt_engine(provider=cfg.stt_provider)
         except Exception as e:
-            return {"ok": False, "detail": str(e)[:200], "config_version": version}
+            return {"ok": False, "detail": str(e)[:200], "config_version": _committed_config_version()}
 
     if not _stt_test_lock.acquire(blocking=False):
         return {
@@ -801,7 +800,7 @@ async def api_stt_test(body: Optional[SttTestRequest] = None):
             "busy": True,
             "reason": "admission_busy",
             "detail": "STT 测试繁忙，请等待当前测试结束后重试",
-            "config_version": version,
+            "config_version": _committed_config_version(),
         }
 
     state_lock = threading.Lock()
@@ -828,15 +827,15 @@ async def api_stt_test(body: Optional[SttTestRequest] = None):
             else:
                 result = engine.transcribe(audio, sample_rate=sr)
             if not (result or "").strip():
-                return {"ok": False, "detail": "引擎返回空文本，请检查接口兼容性或模型配置", "config_version": version}
-            return {"ok": True, "text": result, "config_version": version}
+                return {"ok": False, "detail": "引擎返回空文本，请检查接口兼容性或模型配置", "config_version": _committed_config_version()}
+            return {"ok": True, "text": result, "config_version": _committed_config_version()}
         except WhisperInferenceBusy:
             return {
                 "ok": False,
                 "busy": True,
                 "reason": "inference_busy",
                 "detail": "Whisper 正在为实时识别推理，请稍后重试",
-                "config_version": version,
+                "config_version": _committed_config_version(),
             }
         finally:
             _stt_test_lock.release()
@@ -851,7 +850,7 @@ async def api_stt_test(body: Optional[SttTestRequest] = None):
                 cancelled = True
                 _stt_test_lock.release()
         if isinstance(e, Exception):
-            return {"ok": False, "detail": str(e)[:200], "config_version": version}
+            return {"ok": False, "detail": str(e)[:200], "config_version": _committed_config_version()}
         raise
 
 

@@ -1692,7 +1692,7 @@ def transcribe_with_fallback(
         whisper_loaded = _is_whisper_engine_loaded(whisper_model, whisper_language)
         try:
             if whisper_loaded:
-                broadcast({"type": status_event_type, "loaded": True, "loading": False, "provider": "whisper"})
+                broadcast(legacy_status_payload(status_event_type, loaded=True, loading=False, provider="whisper"))
                 return _call_whisper_transcribe(
                     audio,
                     sample_rate,
@@ -1812,12 +1812,12 @@ def transcribe_with_fallback(
                         )
                         if (retry_text or "").strip():
                             _call_circuit_reset(circuit_scope)
-                            broadcast({
-                                "type": status_event_type,
-                                "loaded": bool(primary.is_loaded),
-                                "loading": False,
-                                "provider": selected_provider,
-                            })
+                            broadcast(legacy_status_payload(
+                                status_event_type,
+                                loaded=bool(primary.is_loaded),
+                                loading=False,
+                                provider=selected_provider,
+                            ))
                             return retry_text
                     except Exception as retry_err:
                         _log.warning(
@@ -1837,7 +1837,7 @@ def transcribe_with_fallback(
                 break
             if is_remote:
                 _call_circuit_reset(circuit_scope)
-                broadcast({"type": status_event_type, "loaded": bool(primary.is_loaded), "loading": False, "provider": selected_provider})
+                broadcast(legacy_status_payload(status_event_type, loaded=bool(primary.is_loaded), loading=False, provider=selected_provider))
             return text
         except Exception as e:
             last_err = e
@@ -1862,7 +1862,7 @@ def transcribe_with_fallback(
         whisper_loaded = _is_whisper_engine_loaded(whisper_model, whisper_language)
         try:
             if whisper_loaded:
-                broadcast({"type": status_event_type, "loaded": True, "loading": False, "provider": "whisper"})
+                broadcast(legacy_status_payload(status_event_type, loaded=True, loading=False, provider="whisper"))
                 return _call_whisper_transcribe(
                     audio,
                     sample_rate,

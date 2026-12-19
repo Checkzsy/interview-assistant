@@ -566,8 +566,14 @@ def test_new_start_during_blocked_download_owns_its_own_session_after_late_ready
         )
     )
     assert ready_frame["config_version"] == saved["stt_config_version"]
+    ready_snapshot = ready_frame["preparation"]
     socket.wait_for(
-        lambda item: item == {"type": "stt_status", "loaded": True, "loading": False, "provider": "whisper"}
+        lambda item: item == {
+            "type": "stt_status", "loaded": True, "loading": False, "provider": "whisper",
+            "runtime_id": ready_snapshot["runtime_id"],
+            "preparation_revision": ready_snapshot["revision"],
+            "config_version": saved["stt_config_version"],
+        }
     )
 
     # The late model completion belongs to the model, never to the old session:

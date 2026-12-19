@@ -49,6 +49,31 @@ export interface SttSliceState {
   tokenUsage: TokenUsage
 }
 
+export function isStaleSttLegacyMessage(
+  state: Pick<SttSliceState, 'sttPreparation' | 'sttLastAcceptedPreparation' | 'sttRetiredRuntimes' | 'sttConfigVersion'>,
+  msg: Record<string, unknown>,
+): boolean {
+  const ref = state.sttPreparation.runtime_id !== null
+    ? state.sttPreparation
+    : state.sttLastAcceptedPreparation
+  if (typeof msg.runtime_id === 'string') {
+    if (state.sttRetiredRuntimes.includes(msg.runtime_id)) return true
+    if (ref?.runtime_id != null && msg.runtime_id !== ref.runtime_id) return true
+    if (
+      ref?.runtime_id != null
+      && msg.runtime_id === ref.runtime_id
+      && typeof msg.preparation_revision === 'number'
+      && msg.preparation_revision < ref.revision
+    ) return true
+  }
+  if (
+    typeof msg.config_version === 'string'
+    && state.sttConfigVersion !== ''
+    && msg.config_version !== state.sttConfigVersion
+  ) return true
+  return false
+}
+
 export interface SttSliceActions {
   setSttStatus: (loaded: boolean, loading: boolean, provider?: string) => void
   setCandidateSttStatus: (loaded: boolean, loading: boolean, provider?: string) => void

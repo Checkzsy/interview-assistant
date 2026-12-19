@@ -64,8 +64,10 @@ def test_websocket_init_contains_live_answer_and_partial(monkeypatch):
     monkeypatch.setenv("IA_AUTH_DISABLE", "1")
     monkeypatch.setattr(ws_mod, "snapshot_session", lambda: snapshot)
     monkeypatch.setattr(ws_mod, "get_stt_engine", lambda: SimpleNamespace(is_loaded=True))
-    monkeypatch.setattr(ws_mod, "stt_config_fingerprint", lambda _cfg: "version-1")
-    monkeypatch.setattr(ws_mod, "get_preparation_snapshot", lambda: snapshot["stt_preparation"])
+    monkeypatch.setattr(
+        ws_mod, "get_preparation_snapshot_with_version",
+        lambda cfg_getter=None: (snapshot["stt_preparation"], "version-1"),
+    )
     monkeypatch.setattr(registry, "snapshot", lambda: streaming)
     monkeypatch.setattr(pipeline, "get_partial_transcription", lambda: "面试官正在提问")
     app = FastAPI()

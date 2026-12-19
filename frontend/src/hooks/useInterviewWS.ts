@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react'
 import { useInterviewStore } from '@/stores/configStore'
+import { isStaleSttLegacyMessage } from '@/stores/slices/sttSlice'
 import { useKbStore } from '@/stores/kbStore'
 import { buildWsUrl } from '@/lib/backendUrl'
 import { subscribeLeader } from '@/lib/wsLeader'
@@ -294,6 +295,7 @@ export function useInterviewWS(active = true) {
         }
         break
       case 'stt_status':
+        if (isStaleSttLegacyMessage(s, msg)) break
         s.setSttStatus((msg.loaded as boolean) ?? false, (msg.loading as boolean) ?? false, msg.provider as string | undefined)
         break
       case 'mic_device_lost':
@@ -306,6 +308,7 @@ export function useInterviewWS(active = true) {
         s.pushToast('麦克风自动恢复失败，请检查设备连接后重新选择设备', 'error', 8000)
         break
       case 'candidate_asr_status':
+        if (isStaleSttLegacyMessage(s, msg)) break
         s.setCandidateSttStatus(
           (msg.loaded as boolean) ?? false,
           (msg.loading as boolean) ?? false,

@@ -19,13 +19,13 @@ from core.auth import (
     origin_allows_loopback_bypass,
     verify_token,
 )
-from core.config import get_config, stt_config_fingerprint
+from core.config import get_config
 from core.env import env_int
 from core.runtime_paths import frontend_dist
 from core.logger import setup_logging, get_logger
 from services.stt import get_stt_engine
 from services.stt.factory import (
-    get_preparation_snapshot,
+    get_preparation_runtime_id,
     init_preparation_lane,
     preload_whisper_fallback,
     request_prepare,
@@ -136,66 +136,19 @@ async def lifespan(app: FastAPI):
 
 
 def _publish_stt_preparation(event: dict) -> None:
-    """Bridge lane events to WS: one authoritative snapshot plus legacy roles."""
-    preparation = get_preparation_snapshot()
-    if preparation.get("runtime_id") is None or event.get("runtime_id") != preparation["runtime_id"]:
+    """Forward a self-contained lane event to WS: snapshot plus legacy frames."""
+    snapshot = event["snapshot"]
+    runtime_id = snapshot.get("runtime_id")
+    if runtime_id is None or runtime_id != get_preparation_runtime_id():
         return
-    cfg = get_config()
     ws.broadcast({
         "type": "stt_preparation",
-        "config_version": stt_config_fingerprint(cfg),
-        "preparation": preparation,
+        "config_version": event["config_version"],
+        "preparation": snapshot,
     })
-    roles = event.get("roles") or []
-    key = tuple(event.get("key") or [])
-    main_key = (cfg.whisper_model or "base", cfg.whisper_language or "auto")
-    # The event may have been captured before a newer phase was committed
-    # (events are delivered outside the lane lock). Read the authoritative
-    # state so a delayed frame cannot downgrade legacy readiness.
-    current = next(
-        (state for state in preparation.get("states") or [] if tuple(state.get("key") or []) == key),
-        None,
-    )
-    phase = (current or event).get("phase")
-    terminal = phase in ("ready", "error")
-    loaded = phase == "ready"
-    if "main" in roles and cfg.stt_provider == "whisper" and key == main_key:
-        ws.broadcast({
-            "type": "stt_status",
-            "loaded": loaded,
-            "loading": not terminal,
-            "provider": "whisper",
-        })
-    candidate_provider = cfg.candidate_stt_provider or "whisper"
-    if candidate_provider in ("doubao", "generic") and not cfg.candidate_remote_stt_enabled:
-        candidate_provider = "whisper"
-    candidate_key = (
-        cfg.candidate_whisper_model or main_key[0],
-        cfg.candidate_whisper_language or main_key[1],
-    )
-    if (
-        "candidate" in roles and cfg.candidate_asr_enabled
-        and candidate_provider == "whisper" and key == candidate_key
-    ):
-        # A model download failure is not a microphone failure: never forward
-        # the error into the candidate/mic channel.
-        ws.broadcast({
-            "type": "candidate_asr_status",
-            "loaded": loaded,
-            "loading": not terminal,
-            "provider": "whisper",
-        })
-    if (
-        "fallback" in roles and terminal and cfg.stt_provider != "whisper"
-        and cfg.whisper_preload and key == main_key
-    ):
-        ws.broadcast({
-            "type": "stt_status",
-            "provider": "whisper-preload",
-            "loaded": loaded,
-            "loading": False,
-            "error": event.get("error"),
-        })
+    for payload in event["legacy_broadcasts"]:
+        ws.broadcast(payload)
+
 
 
 def _preload_stt():

@@ -7,11 +7,11 @@ from typing import Optional
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect, status
 
 from core.auth import is_auth_disabled, loopback_bypass_allowed, verify_token
-from core.config import get_config, stt_config_fingerprint
+from core.config import get_config
 from core.logger import get_logger
 from core.session import snapshot_session
 from services.stt import get_stt_engine
-from services.stt.factory import get_preparation_snapshot
+from services.stt.factory import get_preparation_snapshot_with_version
 
 _log = get_logger("ws")
 
@@ -238,10 +238,11 @@ def _current_init_payload() -> dict:
 
     snapshot = snapshot_session()
     engine = get_stt_engine()
+    preparation, version = get_preparation_snapshot_with_version(cfg_getter=get_config)
     snapshot.update(
         stt_loaded=engine.is_loaded,
-        stt_config_version=stt_config_fingerprint(get_config()),
-        stt_preparation=get_preparation_snapshot(),
+        stt_config_version=version,
+        stt_preparation=preparation,
     )
     return build_init_payload(snapshot, streaming_registry.snapshot(), get_partial_transcription())
 

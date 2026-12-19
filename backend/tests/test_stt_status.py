@@ -89,6 +89,37 @@ def _fake_engine(text="ok", loaded=True):
     )
 
 
+def _stamp(**overrides):
+    base = {
+        "runtime_id": "runtime-1",
+        "preparation_revision": 7,
+        "config_version": "version-1",
+    }
+    base.update(overrides)
+    return base
+
+
+def _bridge_event(snapshot, cfg, *, key=("base", "auto"), roles=("main",), phase=None, error=None, config_version="version-1"):
+    """Build a self-contained lane event the way the factory emits it."""
+    saved = (factory._preparation_config_version, factory._preparation_committed_cfg)
+    factory._preparation_config_version = config_version
+    factory._preparation_committed_cfg = cfg
+    try:
+        payloads = factory.legacy_broadcasts(
+            snapshot, cfg, key=key, roles=roles,
+            phase=phase or snapshot["states"][0]["phase"], error=error,
+        )
+    finally:
+        factory._preparation_config_version, factory._preparation_committed_cfg = saved
+    return {
+        "snapshot": snapshot,
+        "config_version": config_version,
+        "runtime_id": snapshot.get("runtime_id"),
+        "legacy_broadcasts": payloads,
+    }
+
+
+
 # ---------- status snapshot --------------------------------------------------
 
 
@@ -125,10 +156,11 @@ def test_stt_status_prefers_main_preparation_state(monkeypatch):
     engine.model_size = "medium"
     monkeypatch.setattr(common_router, "get_config", lambda: cfg)
     monkeypatch.setattr(common_router, "get_stt_engine", lambda: engine)
+    snapshot = _snapshot(phase="downloading", key=("medium", "zh"))
     monkeypatch.setattr(
         common_router,
-        "get_preparation_snapshot",
-        lambda: _snapshot(phase="downloading", key=("medium", "zh")),
+        "get_preparation_snapshot_with_version",
+        lambda cfg_getter=None: (snapshot, "version-1"),
     )
 
     result = _run(common_router.api_stt_status())
@@ -174,8 +206,11 @@ def test_config_payload_exposes_stt_config_version():
 
 def test_ws_init_carries_preparation_snapshot(monkeypatch):
     snapshot = _snapshot(phase="loading")
-    monkeypatch.setattr(ws_mod, "get_preparation_snapshot", lambda: snapshot)
-    monkeypatch.setattr(ws_mod, "stt_config_fingerprint", lambda cfg: "version-1")
+    monkeypatch.setattr(
+        ws_mod,
+        "get_preparation_snapshot_with_version",
+        lambda cfg_getter=None: (snapshot, "version-1"),
+    )
     monkeypatch.setattr(ws_mod, "get_config", lambda: _stt_cfg())
     monkeypatch.setattr(ws_mod, "get_stt_engine", lambda: _fake_engine())
     monkeypatch.setattr(ws_mod, "snapshot_session", lambda: {
@@ -201,14 +236,21 @@ def test_ws_init_carries_preparation_snapshot(monkeypatch):
 
 def test_preparation_bridge_broadcasts_full_snapshot_and_legacy_roles(monkeypatch):
     main = importlib.import_module("main")
+    cfg = _stt_cfg(candidate_asr_enabled=True)
     snapshot = _snapshot(phase="downloading", roles=("candidate", "main"))
     sent = []
     monkeypatch.setattr(main.ws, "broadcast", lambda data: sent.append(data))
-    monkeypatch.setattr(main, "get_preparation_snapshot", lambda: snapshot)
-    monkeypatch.setattr(main, "get_config", lambda: _stt_cfg(candidate_asr_enabled=True))
-    monkeypatch.setattr(main, "stt_config_fingerprint", lambda cfg: "version-1")
+    monkeypatch.setattr(main, "get_preparation_runtime_id", lambda: "runtime-1")
+    monkeypatch.setattr(
+        main, "get_preparation_snapshot",
+        lambda: pytest.fail("bridge must use the event snapshot"), raising=False,
+    )
+    monkeypatch.setattr(main, "get_config", lambda: pytest.fail("bridge must not re-read config"))
+    event = _bridge_event(
+        snapshot, cfg, roles=("candidate", "main"), phase="downloading",
+    )
 
-    main._publish_stt_preparation({"runtime_id": "runtime-1","key": ["base", "auto"], "phase": "downloading", "roles": ["candidate", "main"], "error": None})
+    main._publish_stt_preparation(event)
 
     assert sent[0] == {
         "type": "stt_preparation",
@@ -220,71 +262,88 @@ def test_preparation_bridge_broadcasts_full_snapshot_and_legacy_roles(monkeypatc
         "loaded": False,
         "loading": True,
         "provider": "whisper",
+        **_stamp(),
     } in sent
     candidate = [item for item in sent if item["type"] == "candidate_asr_status"]
-    assert candidate == [{"type": "candidate_asr_status", "loaded": False, "loading": True, "provider": "whisper"}]
+    assert candidate == [{
+        "type": "candidate_asr_status",
+        "loaded": False,
+        "loading": True,
+        "provider": "whisper",
+        **_stamp(),
+    }]
 
 
 def test_preparation_bridge_keeps_download_error_out_of_candidate_mic_error(monkeypatch):
     main = importlib.import_module("main")
+    cfg = _stt_cfg(candidate_asr_enabled=True)
+    snapshot = _snapshot(phase="error", roles=("candidate",))
     sent = []
     monkeypatch.setattr(main.ws, "broadcast", lambda data: sent.append(data))
-    monkeypatch.setattr(main, "get_preparation_snapshot", lambda: _snapshot(phase="error", roles=("candidate",)))
-    monkeypatch.setattr(main, "get_config", lambda: _stt_cfg(candidate_asr_enabled=True))
-    monkeypatch.setattr(main, "stt_config_fingerprint", lambda cfg: "version-1")
+    monkeypatch.setattr(main, "get_preparation_runtime_id", lambda: "runtime-1")
 
-    main._publish_stt_preparation({"runtime_id": "runtime-1","key": ["base", "auto"], "phase": "error", "roles": ["candidate"], "error": "offline"})
+    main._publish_stt_preparation(_bridge_event(
+        snapshot, cfg, roles=("candidate",), phase="error", error="offline",
+    ))
 
     candidate = [item for item in sent if item["type"] == "candidate_asr_status"]
     assert len(candidate) == 1
     assert "error" not in candidate[0]
     assert candidate[0]["loaded"] is False
     assert candidate[0]["loading"] is False
+    assert candidate[0] == {
+        "type": "candidate_asr_status",
+        "loaded": False,
+        "loading": False,
+        "provider": "whisper",
+        **_stamp(),
+    }
     assert not [item for item in sent if item["type"] == "stt_status"]
 
 
 def test_preparation_bridge_drops_main_status_when_provider_switched_remote(monkeypatch):
     main = importlib.import_module("main")
+    cfg = _stt_cfg(stt_provider="generic")
     snapshot = _snapshot(phase="downloading", roles=("main",))
     sent = []
     monkeypatch.setattr(main.ws, "broadcast", lambda data: sent.append(data))
-    monkeypatch.setattr(main, "get_preparation_snapshot", lambda: snapshot)
-    # A stale Whisper preparation event must not report the remote engine that
-    # the user just saved as "not loaded".
-    monkeypatch.setattr(main, "get_config", lambda: _stt_cfg(stt_provider="generic"))
-    monkeypatch.setattr(main, "stt_config_fingerprint", lambda cfg: "version-1")
+    monkeypatch.setattr(main, "get_preparation_runtime_id", lambda: "runtime-1")
 
-    main._publish_stt_preparation({"runtime_id": "runtime-1","phase": "downloading", "roles": ["main"], "error": None})
+    main._publish_stt_preparation(_bridge_event(snapshot, cfg, phase="downloading"))
 
-    assert sent == [{"type": "stt_preparation", "config_version": "version-1", "preparation": snapshot}]
+    assert sent == [{
+        "type": "stt_preparation",
+        "config_version": "version-1",
+        "preparation": snapshot,
+    }]
 
 
 def test_preparation_bridge_emits_fallback_status_only_on_terminal_phase(monkeypatch):
     main = importlib.import_module("main")
+    cfg = _stt_cfg(stt_provider="generic", whisper_preload=True)
     sent = []
-    # The lane always commits the phase before delivering its event, so the
-    # snapshot is never older than the event it accompanies.
-    current = {"phase": "downloading"}
     monkeypatch.setattr(main.ws, "broadcast", lambda data: sent.append(data))
-    monkeypatch.setattr(
-        main, "get_preparation_snapshot",
-        lambda: _snapshot(phase=current["phase"], roles=("fallback",)),
-    )
-    monkeypatch.setattr(main, "get_config", lambda: _stt_cfg(stt_provider="generic", whisper_preload=True))
-    monkeypatch.setattr(main, "stt_config_fingerprint", lambda cfg: "version-1")
+    monkeypatch.setattr(main, "get_preparation_runtime_id", lambda: "runtime-1")
 
-    main._publish_stt_preparation({"runtime_id": "runtime-1","key": ["base", "auto"], "phase": "downloading", "roles": ["fallback"], "error": None})
+    downloading = _snapshot(phase="downloading", roles=("fallback",), revision=6)
+    main._publish_stt_preparation(_bridge_event(
+        downloading, cfg, roles=("fallback",), phase="downloading",
+    ))
 
     preload = [item for item in sent if item.get("provider") == "whisper-preload"]
     assert preload == []
 
-    current["phase"] = "ready"
-    main._publish_stt_preparation({"runtime_id": "runtime-1","key": ["base", "auto"], "phase": "ready", "roles": ["fallback"], "error": None})
+    ready = _snapshot(phase="ready", roles=("fallback",), revision=7)
+    main._publish_stt_preparation(_bridge_event(
+        ready, cfg, roles=("fallback",), phase="ready",
+    ))
 
     preload = [item for item in sent if item.get("provider") == "whisper-preload"]
-    assert preload == [
-        {"type": "stt_status", "provider": "whisper-preload", "loaded": True, "loading": False, "error": None},
-    ]
+    assert preload == [{
+        "type": "stt_status", "provider": "whisper-preload",
+        "loaded": True, "loading": False, "error": None,
+        **_stamp(),
+    }]
 
 
 # ---------- startup preload semantics ---------------------------------------
@@ -362,15 +421,20 @@ def test_preload_whisper_fallback_respects_config(monkeypatch):
 def test_preparation_bridge_drops_old_main_model_readiness(monkeypatch, selection):
     main = importlib.import_module("main")
     snapshot = _snapshot(roles=("main",))
+    cfg = _stt_cfg(**selection)
     sent = []
     monkeypatch.setattr(main.ws, "broadcast", sent.append)
-    monkeypatch.setattr(main, "get_preparation_snapshot", lambda: snapshot)
-    monkeypatch.setattr(main, "get_config", lambda: _stt_cfg(**selection))
-    monkeypatch.setattr(main, "stt_config_fingerprint", lambda cfg: "version-2")
+    monkeypatch.setattr(main, "get_preparation_runtime_id", lambda: "runtime-1")
 
-    main._publish_stt_preparation({"runtime_id": "runtime-1","key": ["base", "auto"], "phase": "ready", "roles": ["main"]})
+    main._publish_stt_preparation(_bridge_event(
+        snapshot, cfg, roles=("main",), config_version="version-2",
+    ))
 
-    assert sent == [{"type": "stt_preparation", "config_version": "version-2", "preparation": snapshot}]
+    assert sent == [{
+        "type": "stt_preparation",
+        "config_version": "version-2",
+        "preparation": snapshot,
+    }]
 
 
 @pytest.mark.parametrize("selection", [
@@ -388,46 +452,54 @@ def test_preparation_bridge_drops_obsolete_candidate_roles(monkeypatch, selectio
         setattr(cfg, name, value)
     sent = []
     monkeypatch.setattr(main.ws, "broadcast", sent.append)
-    monkeypatch.setattr(main, "get_preparation_snapshot", lambda: snapshot)
-    monkeypatch.setattr(main, "get_config", lambda: cfg)
-    monkeypatch.setattr(main, "stt_config_fingerprint", lambda cfg: "version-2")
+    monkeypatch.setattr(main, "get_preparation_runtime_id", lambda: "runtime-1")
 
-    main._publish_stt_preparation({"runtime_id": "runtime-1","key": ["base", "auto"], "phase": "ready", "roles": ["candidate"]})
+    main._publish_stt_preparation(_bridge_event(
+        snapshot, cfg, roles=("candidate",), config_version="version-2",
+    ))
 
-    assert sent == [{"type": "stt_preparation", "config_version": "version-2", "preparation": snapshot}]
+    assert sent == [{
+        "type": "stt_preparation",
+        "config_version": "version-2",
+        "preparation": snapshot,
+    }]
 
 
 def test_preparation_bridge_respects_candidate_remote_safety_fallback(monkeypatch):
     main = importlib.import_module("main")
+    cfg = _stt_cfg(
+        candidate_asr_enabled=True,
+        candidate_stt_provider="doubao",
+        candidate_remote_stt_enabled=False,
+    )
+    snapshot = _snapshot(roles=("candidate",))
     sent = []
     monkeypatch.setattr(main.ws, "broadcast", sent.append)
-    monkeypatch.setattr(main, "get_preparation_snapshot", lambda: _snapshot(roles=("candidate",)))
-    monkeypatch.setattr(main, "get_config", lambda: _stt_cfg(
-        candidate_asr_enabled=True, candidate_stt_provider="doubao", candidate_remote_stt_enabled=False,
-    ))
+    monkeypatch.setattr(main, "get_preparation_runtime_id", lambda: "runtime-1")
 
-    main._publish_stt_preparation({"runtime_id": "runtime-1","key": ["base", "auto"], "phase": "ready", "roles": ["candidate"]})
+    main._publish_stt_preparation(_bridge_event(snapshot, cfg, roles=("candidate",)))
 
-    assert sent[-1] == {"type": "candidate_asr_status", "provider": "whisper", "loaded": True, "loading": False}
+    assert sent[-1] == {
+        "type": "candidate_asr_status",
+        "provider": "whisper",
+        "loaded": True,
+        "loading": False,
+        **_stamp(),
+    }
 
 
 @pytest.mark.parametrize("runtime", [None, "runtime-2"])
 def test_preparation_bridge_drops_completion_from_shutdown_or_previous_runtime(monkeypatch, runtime):
     main = importlib.import_module("main")
-    snapshot = _snapshot(roles=("main", "candidate"))
-    snapshot["runtime_id"] = runtime
-    if runtime is None:
-        snapshot["states"] = []
-        snapshot["revision"] = 0
+    cfg = _stt_cfg(candidate_asr_enabled=True)
+    event_snapshot = _snapshot(roles=("main", "candidate"))
     sent = []
     monkeypatch.setattr(main.ws, "broadcast", sent.append)
-    monkeypatch.setattr(main, "get_preparation_snapshot", lambda: snapshot)
-    monkeypatch.setattr(main, "get_config", lambda: _stt_cfg(candidate_asr_enabled=True))
+    monkeypatch.setattr(main, "get_preparation_runtime_id", lambda: runtime)
 
-    main._publish_stt_preparation({
-        "runtime_id": "runtime-1", "key": ["base", "auto"],
-        "phase": "ready", "roles": ["main", "candidate"],
-    })
+    main._publish_stt_preparation(_bridge_event(
+        event_snapshot, cfg, roles=("main", "candidate"),
+    ))
 
     assert sent == []
 
@@ -465,28 +537,51 @@ def _stub_config_save(monkeypatch, cfg):
     monkeypatch.setattr(common_router, "run_in_threadpool", fake_run_in_threadpool)
     monkeypatch.setattr(common_router, "build_config_payload", lambda cfg: {"ok": True})
     monkeypatch.setattr(common_router, "get_config", lambda: cfg)
+    monkeypatch.setattr(
+        core_config, "_save_config",
+        lambda cfg: pytest.fail("config save must not write disk"),
+    )
+    monkeypatch.setattr(
+        factory, "_create_whisper_engine",
+        lambda *a, **k: pytest.fail("config save must not create engines"),
+    )
 
 
-def test_config_save_requests_lane_without_legacy_engine_mutation(monkeypatch):
+@pytest.fixture
+def lane_without_worker(monkeypatch):
+    events = []
+    monkeypatch.setattr(factory, "_preparation_worker", lambda runtime: None)
+    factory.init_preparation_lane(callback=events.append)
+    try:
+        yield events
+    finally:
+        factory.shutdown_preparation_lane()
+
+
+def test_config_save_requests_lane_without_legacy_engine_mutation(monkeypatch, lane_without_worker):
     cfg = _stt_cfg()
-    requested = []
     _stub_config_save(monkeypatch, cfg)
-    monkeypatch.setattr(common_router, "request_prepare", lambda *a, **k: requested.append((a, k)) or {"phase": "queued"})
     monkeypatch.setattr(common_router, "get_stt_engine", lambda: pytest.fail("config save must not mutate engines"))
+    monkeypatch.setattr(factory, "get_stt_engine", lambda *a, **k: pytest.fail("config save must not mutate engines"))
     assert not hasattr(common_router, "set_whisper_language")
 
     result = _run(common_router.api_update_config(_ConfigBody(whisper_model="medium", whisper_language="zh")))
 
     assert result == {"ok": True}
-    assert requested == [(("medium", "zh"), {"consumer": "main"})]
+    assert factory._preparation_consumers == {"main": ("medium", "zh")}
+    state = factory._preparation_states[("medium", "zh")]
+    assert "main" in state["roles"]
+    assert state["phase"] == "queued"
+    assert ("medium", "zh") in factory._preparation_pending
+    assert ("base", "auto") not in factory._preparation_states
+    assert factory._whisper_engines == {}
 
 
-def test_config_save_requests_candidate_target_when_enabled(monkeypatch):
+def test_config_save_requests_candidate_target_when_enabled(monkeypatch, lane_without_worker):
     cfg = _stt_cfg()
-    requested = []
     _stub_config_save(monkeypatch, cfg)
-    monkeypatch.setattr(common_router, "request_prepare", lambda *a, **k: requested.append((a, k)) or {"phase": "queued"})
     monkeypatch.setattr(common_router, "get_stt_engine", lambda: pytest.fail("config save must not mutate engines"))
+    monkeypatch.setattr(factory, "get_stt_engine", lambda *a, **k: pytest.fail("config save must not mutate engines"))
 
     _run(common_router.api_update_config(_ConfigBody(
         candidate_asr_enabled=True,
@@ -494,33 +589,38 @@ def test_config_save_requests_candidate_target_when_enabled(monkeypatch):
         candidate_whisper_language="en",
     )))
 
-    assert requested == [
-        (("base", "auto"), {"consumer": "main"}),
-        (("small", "en"), {"consumer": "candidate"}),
-    ]
+    assert factory._preparation_consumers == {
+        "main": ("base", "auto"),
+        "candidate": ("small", "en"),
+    }
+    main_state = factory._preparation_states[("base", "auto")]
+    candidate_state = factory._preparation_states[("small", "en")]
+    assert "main" in main_state["roles"]
+    assert "candidate" in candidate_state["roles"]
+    assert ("base", "auto") in factory._preparation_pending
+    assert ("small", "en") in factory._preparation_pending
 
 
 @pytest.mark.parametrize("preload", [False, True])
-def test_config_save_switches_remote_fallback_consumer(monkeypatch, preload):
+def test_config_save_switches_remote_fallback_consumer(monkeypatch, lane_without_worker, preload):
     cfg = _stt_cfg(stt_provider="generic")
-    requested = []
-    released = []
-    warmed = []
     _stub_config_save(monkeypatch, cfg)
-    monkeypatch.setattr(common_router, "request_prepare", lambda *a, **k: requested.append((a, k)) or {"phase": "queued"})
-    monkeypatch.setattr(common_router, "release_prepare_consumer", lambda consumer: released.append(consumer))
-    monkeypatch.setattr(common_router, "preload_whisper_fallback", lambda: warmed.append(1))
     monkeypatch.setattr(common_router, "get_stt_engine", lambda: pytest.fail("config save must not mutate engines"))
+    monkeypatch.setattr(factory, "get_stt_engine", lambda *a, **k: pytest.fail("config save must not mutate engines"))
 
     _run(common_router.api_update_config(_ConfigBody(stt_provider="generic", whisper_preload=preload)))
 
-    assert requested == []
     if preload:
-        assert warmed == [1]
-        assert released == ["main", "candidate"]
+        assert factory._preparation_consumers == {"fallback": ("base", "auto")}
+        assert "main" not in factory._preparation_consumers
+        assert "candidate" not in factory._preparation_consumers
+        state = factory._preparation_states[("base", "auto")]
+        assert "fallback" in state["roles"]
+        assert ("base", "auto") in factory._preparation_pending
     else:
-        assert warmed == []
-        assert released == ["main", "fallback", "candidate"]
+        assert factory._preparation_consumers == {}
+        assert ("base", "auto") not in factory._preparation_states
+        assert ("base", "auto") not in factory._preparation_pending
 
 
 # ---------- /stt/test protocol ----------------------------------------------
@@ -883,23 +983,39 @@ def test_stt_test_waits_for_real_preparation_lane(monkeypatch):
 
 
 def test_preparation_bridge_never_rolls_legacy_status_back_to_a_stale_phase(monkeypatch):
-    """A delayed event must not broadcast an older phase than the snapshot.
+    """A self-contained event forwards its own snapshot and revision stamps.
 
-    Role-change events are delivered outside the lane lock, so one captured at
-    "downloading" can arrive after the worker already published "ready". The
-    legacy stt_status message must follow the authoritative snapshot instead of
-    the stale event phase, or a client ends up back in loading forever.
+    Role-change events are delivered outside the lane lock, so the bridge must
+    not look up a newer live snapshot or config: the client receives frames
+    labelled with the event's own configuration version, revision, and runtime.
     """
     main = importlib.import_module("main")
-    snapshot = _snapshot(phase="ready", roles=("main",))
+    cfg = _stt_cfg()
+    stale = _snapshot(phase="downloading", roles=("main",), revision=6)
     sent = []
     monkeypatch.setattr(main.ws, "broadcast", sent.append)
-    monkeypatch.setattr(main, "get_preparation_snapshot", lambda: snapshot)
-    monkeypatch.setattr(main, "get_config", lambda: _stt_cfg())
-    monkeypatch.setattr(main, "stt_config_fingerprint", lambda cfg: "version-1")
+    monkeypatch.setattr(main, "get_preparation_runtime_id", lambda: "runtime-1")
+    monkeypatch.setattr(
+        main, "get_preparation_snapshot",
+        lambda: pytest.fail("bridge must not read the live snapshot"), raising=False,
+    )
+    monkeypatch.setattr(main, "get_config", lambda: pytest.fail("bridge must not re-read config"))
 
-    main._publish_stt_preparation({"runtime_id": "runtime-1","key": ["base", "auto"], "phase": "downloading", "roles": ["main"]})
+    main._publish_stt_preparation(_bridge_event(
+        stale, cfg, phase="downloading", config_version="version-1",
+    ))
 
-    assert [item for item in sent if item["type"] == "stt_status"] == [
-        {"type": "stt_status", "loaded": True, "loading": False, "provider": "whisper"}
+    assert sent == [
+        {
+            "type": "stt_preparation",
+            "config_version": "version-1",
+            "preparation": stale,
+        },
+        {
+            "type": "stt_status",
+            "loaded": False,
+            "loading": True,
+            "provider": "whisper",
+            **_stamp(preparation_revision=6),
+        },
     ]

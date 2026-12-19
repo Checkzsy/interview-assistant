@@ -76,6 +76,13 @@ describe('useInterviewWS', () => {
       sttLoading: true,
       sttActiveProvider: '',
       sttFallbackLoaded: false,
+      candidateSttLoaded: false,
+      candidateSttLoading: false,
+      candidateSttProvider: '',
+      sttPreparation: { runtime_id: null, revision: 0, active: null, pending: [], states: [] },
+      sttLastAcceptedPreparation: null,
+      sttRetiredRuntimes: [],
+      sttConfigVersion: '',
       modelHealth: {},
       modelHealthDetail: {},
       modelHealthLatency: {},
@@ -611,6 +618,167 @@ describe('useInterviewWS', () => {
     expect(applied.revision).toBe(3)
     expect(applied.states[0].progress).toBe(30)
     expect(useInterviewStore.getState().sttConfigVersion).toBe('v-2')
+  })
+
+  it('drops legacy STT status frames with stale preparation or config metadata', () => {
+    render(<Harness />)
+    const ws = FakeWebSocket.instances[0]
+    const preparation = (runtime_id: string | null, revision: number) => ({
+      runtime_id,
+      revision,
+      active: null,
+      pending: [],
+      states: [],
+    })
+
+    act(() => {
+      ws.emitOpen()
+      ws.emitMessage({ type: 'stt_preparation', config_version: 'v2', preparation: preparation('rt-1', 2) })
+      ws.emitMessage({
+        type: 'stt_status', loaded: true, loading: false, provider: 'whisper',
+        runtime_id: 'rt-1', preparation_revision: 1, config_version: 'v1',
+      })
+      ws.emitMessage({
+        type: 'candidate_asr_status', loaded: true, loading: false, provider: 'whisper',
+        runtime_id: 'rt-1', preparation_revision: 1, config_version: 'v1', error: 'stale error',
+      })
+    })
+
+    let state = useInterviewStore.getState()
+    expect(state.sttLoaded).toBe(false)
+    expect(state.sttLoading).toBe(true)
+    expect(state.candidateSttLoaded).toBe(false)
+    expect(state.candidateSttLoading).toBe(false)
+    expect(state.toastMessage).toBeNull()
+
+    act(() => {
+      ws.emitMessage({
+        type: 'stt_status', loaded: true, loading: false, provider: 'whisper',
+        runtime_id: 'rt-1', preparation_revision: 2, config_version: 'v2',
+      })
+      ws.emitMessage({
+        type: 'candidate_asr_status', loaded: true, loading: true, provider: 'whisper',
+        runtime_id: 'rt-1', preparation_revision: 2, config_version: 'v2',
+      })
+    })
+
+    state = useInterviewStore.getState()
+    expect(state.sttLoaded).toBe(true)
+    expect(state.sttLoading).toBe(false)
+    expect(state.candidateSttLoaded).toBe(true)
+    expect(state.candidateSttLoading).toBe(true)
+
+    act(() => {
+      ws.emitMessage({ type: 'stt_preparation', config_version: 'v3', preparation: preparation('rt-1', 3) })
+      ws.emitMessage({
+        type: 'stt_status', loaded: false, loading: true, provider: 'whisper',
+        runtime_id: 'rt-1', preparation_revision: 3, config_version: 'v2',
+      })
+      ws.emitMessage({
+        type: 'candidate_asr_status', loaded: false, loading: false, provider: 'whisper',
+        runtime_id: 'rt-1', preparation_revision: 3, config_version: 'v2',
+      })
+    })
+
+    state = useInterviewStore.getState()
+    expect(state.sttConfigVersion).toBe('v3')
+    expect(state.sttLoaded).toBe(true)
+    expect(state.sttLoading).toBe(false)
+    expect(state.candidateSttLoaded).toBe(true)
+    expect(state.candidateSttLoading).toBe(true)
+
+    act(() => {
+      ws.emitMessage({ type: 'stt_status', loaded: false, loading: false, provider: 'whisper' })
+    })
+
+    state = useInterviewStore.getState()
+    expect(state.sttLoaded).toBe(false)
+    expect(state.sttLoading).toBe(false)
+  })
+
+  it('applies a versioned legacy status frame when sttConfigVersion is not yet set', () => {
+    render(<Harness />)
+    const ws = FakeWebSocket.instances[0]
+
+    act(() => {
+      ws.emitOpen()
+      ws.emitMessage({
+        type: 'stt_status', loaded: true, loading: false, provider: 'whisper', config_version: 'v1',
+      })
+    })
+
+    const state = useInterviewStore.getState()
+    expect(state.sttConfigVersion).toBe('')
+    expect(state.sttLoaded).toBe(true)
+    expect(state.sttLoading).toBe(false)
+  })
+
+  it('drops legacy status frames from a retired runtime', () => {
+    render(<Harness />)
+    const ws = FakeWebSocket.instances[0]
+    const preparation = (runtime_id: string, revision: number) => ({
+      runtime_id,
+      revision,
+      active: null,
+      pending: [],
+      states: [],
+    })
+
+    act(() => {
+      ws.emitOpen()
+      ws.emitMessage({ type: 'stt_preparation', config_version: 'v2', preparation: preparation('rt-1', 2) })
+      ws.emitMessage({ type: 'stt_preparation', config_version: 'v2', preparation: preparation('rt-2', 1) })
+      ws.emitMessage({
+        type: 'stt_status', loaded: true, loading: false, provider: 'whisper',
+        runtime_id: 'rt-1', preparation_revision: 9, config_version: 'v2',
+      })
+      ws.emitMessage({
+        type: 'candidate_asr_status', loaded: true, loading: false, provider: 'whisper',
+        runtime_id: 'rt-1', preparation_revision: 9, config_version: 'v2',
+      })
+    })
+
+    const state = useInterviewStore.getState()
+    expect(state.sttRetiredRuntimes).toContain('rt-1')
+    expect(state.sttLoaded).toBe(false)
+    expect(state.sttLoading).toBe(true)
+    expect(state.candidateSttLoaded).toBe(false)
+    expect(state.candidateSttLoading).toBe(false)
+  })
+
+  it('uses the last accepted runtime after a null preparation snapshot', () => {
+    render(<Harness />)
+    const ws = FakeWebSocket.instances[0]
+    const preparation = (runtime_id: string | null, revision: number) => ({
+      runtime_id,
+      revision,
+      active: null,
+      pending: [],
+      states: [],
+    })
+
+    act(() => {
+      ws.emitOpen()
+      ws.emitMessage({ type: 'stt_preparation', config_version: 'v2', preparation: preparation('rt-1', 2) })
+      ws.emitMessage({ type: 'stt_status', loaded: true, loading: false, runtime_id: 'rt-1', preparation_revision: 2, config_version: 'v2' })
+      ws.emitMessage({ type: 'stt_preparation', config_version: 'v2', preparation: preparation(null, 0) })
+    })
+    expect(useInterviewStore.getState().sttPreparation.runtime_id).toBeNull()
+
+    act(() => {
+      ws.emitMessage({ type: 'stt_status', loaded: false, loading: true, runtime_id: 'rt-0', preparation_revision: 1, config_version: 'v2' })
+      ws.emitMessage({ type: 'candidate_asr_status', loaded: true, loading: true, runtime_id: 'rt-1', preparation_revision: 1, config_version: 'v2' })
+    })
+    expect(useInterviewStore.getState().sttLoaded).toBe(true)
+    expect(useInterviewStore.getState().sttLoading).toBe(false)
+    expect(useInterviewStore.getState().candidateSttLoaded).toBe(false)
+    expect(useInterviewStore.getState().candidateSttLoading).toBe(false)
+
+    act(() => {
+      ws.emitMessage({ type: 'stt_status', loaded: false, loading: true, runtime_id: 'rt-1', preparation_revision: 2, config_version: 'v2' })
+    })
+    expect(useInterviewStore.getState().sttLoaded).toBe(false)
+    expect(useInterviewStore.getState().sttLoading).toBe(true)
   })
 
   it('keeps the config version in step with the snapshot it arrived with', () => {
