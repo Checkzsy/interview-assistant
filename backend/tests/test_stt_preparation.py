@@ -16,6 +16,26 @@ if str(BACKEND_DIR) not in sys.path:
 
 from services.stt import engines, factory  # noqa: E402
 
+import core.config as core_config  # noqa: E402
+
+
+def lane_cfg(monkeypatch, **kw):
+    values = dict(
+        stt_provider="whisper",
+        whisper_model="base",
+        whisper_language="auto",
+        whisper_preload=False,
+        candidate_asr_enabled=False,
+        candidate_stt_provider="whisper",
+        candidate_whisper_model="",
+        candidate_whisper_language="",
+        candidate_remote_stt_enabled=False,
+    )
+    values.update(kw)
+    cfg = types.SimpleNamespace(**values)
+    monkeypatch.setattr(core_config, "get_config", lambda: cfg)
+    return cfg
+
 
 def _wait(predicate, timeout=2.0):
     deadline = time.monotonic() + timeout
@@ -56,6 +76,14 @@ def _fake_loader(monkeypatch, *, blocked="small", fail=()):
 
 
 def test_lane_singleflight_short_locks_and_automatic_advance(monkeypatch, lane):
+    lane_cfg(
+        monkeypatch,
+        whisper_model="small",
+        whisper_language="zh",
+        candidate_asr_enabled=True,
+        candidate_whisper_model="small",
+        candidate_whisper_language="zh",
+    )
     calls, started, release = _fake_loader(monkeypatch)
     first = factory.request_prepare("small", "zh", consumer="main")
     assert started.wait(1)
@@ -76,9 +104,19 @@ def test_lane_singleflight_short_locks_and_automatic_advance(monkeypatch, lane):
 
 def test_pending_is_bounded_latest_per_consumer_and_merges_keys(monkeypatch, lane):
     calls, started, release = _fake_loader(monkeypatch)
+    lane_cfg(monkeypatch, whisper_model="small", whisper_language="zh")
     factory.request_prepare("small", "zh", consumer="main")
     assert started.wait(1)
+    lane_cfg(monkeypatch, whisper_model="tiny", whisper_language="zh")
     factory.request_prepare("tiny", "zh", consumer="main")
+    lane_cfg(
+        monkeypatch,
+        whisper_model="medium",
+        whisper_language="zh",
+        candidate_asr_enabled=True,
+        candidate_whisper_model="medium",
+        candidate_whisper_language="zh",
+    )
     factory.request_prepare("medium", "zh", consumer="main")
     factory.request_prepare("medium", "zh", consumer="candidate")
     factory.request_prepare("large-v3", "en", consumer="fallback")
@@ -95,6 +133,14 @@ def test_pending_is_bounded_latest_per_consumer_and_merges_keys(monkeypatch, lan
 
 
 def test_failure_persists_until_explicit_retry_and_lane_recovers(monkeypatch, lane):
+    lane_cfg(
+        monkeypatch,
+        whisper_model="medium",
+        whisper_language="zh",
+        candidate_asr_enabled=True,
+        candidate_whisper_model="base",
+        candidate_whisper_language="zh",
+    )
     calls, _, release = _fake_loader(monkeypatch, blocked="none", fail={"medium"})
     release.set()
     first = factory.request_prepare("medium", "zh")
@@ -112,6 +158,14 @@ def test_failure_persists_until_explicit_retry_and_lane_recovers(monkeypatch, la
 
 
 def test_release_consumer_removes_obsolete_pending(monkeypatch, lane):
+    lane_cfg(
+        monkeypatch,
+        whisper_model="small",
+        whisper_language="zh",
+        candidate_asr_enabled=True,
+        candidate_whisper_model="medium",
+        candidate_whisper_language="en",
+    )
     calls, started, release = _fake_loader(monkeypatch)
     factory.request_prepare("small", "zh")
     assert started.wait(1)
@@ -161,6 +215,7 @@ def test_saved_provider_reconciliation_releases_obsolete_pending_roles(monkeypat
 
 
 def test_failed_passive_runtime_requests_do_not_restart_preparation(monkeypatch, lane):
+    lane_cfg(monkeypatch, whisper_model="medium", whisper_language="en")
     calls, _, release = _fake_loader(monkeypatch, blocked="none", fail={"medium"})
     release.set()
     audio = np.zeros(16000, dtype=np.float32)
@@ -177,6 +232,7 @@ def test_failed_passive_runtime_requests_do_not_restart_preparation(monkeypatch,
 
 
 def test_shutdown_discards_late_completion_and_never_waits(monkeypatch, lane):
+    lane_cfg(monkeypatch, whisper_model="small", whisper_language="zh")
     calls, started, release = _fake_loader(monkeypatch)
     factory.request_prepare("small", "zh")
     assert started.wait(1)
@@ -202,6 +258,7 @@ def test_model_language_cache_is_stable_without_mutation(monkeypatch, lane):
 
 
 def test_runtime_transcription_never_loads_under_inference_lock(monkeypatch, lane):
+    lane_cfg(monkeypatch, whisper_model="small", whisper_language="zh")
     calls, started, release = _fake_loader(monkeypatch)
     audio = np.zeros(16000, dtype=np.float32)
     assert factory.transcribe_with_fallback(audio, 16000, provider="whisper", whisper_model="small", whisper_language="zh") == ""
@@ -438,6 +495,7 @@ def test_matching_cached_engine_survives_selection_alias_reset(monkeypatch, lane
 
 
 def test_passive_requests_and_throttled_progress_do_not_spam_events(monkeypatch, lane):
+    lane_cfg(monkeypatch, whisper_model="small", whisper_language="zh")
     def load(engine, progress=None, retry=False):
         for index in range(10):
             progress({"phase": "downloading", "downloaded_bytes": index, "total_bytes": 10, "progress": index * 10})
@@ -530,6 +588,7 @@ def test_explicit_retry_queued_during_terminal_emit_is_not_dropped(monkeypatch):
     re-enqueues it.
     """
     factory.shutdown_preparation_lane()
+    lane_cfg(monkeypatch, whisper_model="medium", whisper_language="zh")
     monkeypatch.setattr(factory, "_whisper_engines", {})
     monkeypatch.setattr(factory, "_engine", None)
     entered = threading.Event()
@@ -574,6 +633,12 @@ def _state(key):
 def test_unready_fallback_never_republishes_legacy_loading_on_circuit_open(
     monkeypatch, lane, scope, status_event_type,
 ):
+    if scope == "candidate":
+        lane_cfg(monkeypatch, whisper_model="base", whisper_language="auto",
+                 candidate_asr_enabled=True, candidate_whisper_model="medium",
+                 candidate_whisper_language="en")
+    else:
+        lane_cfg(monkeypatch, whisper_model="medium", whisper_language="en")
     calls, _, release = _fake_loader(monkeypatch, blocked="none", fail={"medium"})
     release.set()
     factory.request_prepare(
@@ -612,6 +677,12 @@ def test_unready_fallback_never_republishes_legacy_loading_on_circuit_open(
 def test_unready_fallback_never_republishes_legacy_loading_after_remote_failure(
     monkeypatch, lane, scope, status_event_type,
 ):
+    if scope == "candidate":
+        lane_cfg(monkeypatch, whisper_model="base", whisper_language="auto",
+                 candidate_asr_enabled=True, candidate_whisper_model="medium",
+                 candidate_whisper_language="en")
+    else:
+        lane_cfg(monkeypatch, whisper_model="medium", whisper_language="en")
     calls, _, release = _fake_loader(monkeypatch, blocked="none", fail={"medium"})
     release.set()
     factory.request_prepare(
@@ -658,6 +729,12 @@ def test_unready_fallback_never_republishes_legacy_loading_after_remote_failure(
     ("candidate", "candidate_asr_status"),
 ])
 def test_ready_fallback_keeps_legacy_loaded_status(monkeypatch, lane, scope, status_event_type):
+    if scope == "candidate":
+        lane_cfg(monkeypatch, whisper_model="base", whisper_language="auto",
+                 candidate_asr_enabled=True, candidate_whisper_model="medium",
+                 candidate_whisper_language="en")
+    else:
+        lane_cfg(monkeypatch, whisper_model="medium", whisper_language="en")
     calls, _, release = _fake_loader(monkeypatch, blocked="none")
     release.set()
     factory.request_prepare("medium", "en", consumer="main" if scope == "interviewer" else "candidate")
@@ -675,7 +752,14 @@ def test_ready_fallback_keeps_legacy_loaded_status(monkeypatch, lane, scope, sta
         status_event_type=status_event_type,
     ) == "fallback text"
 
-    assert {"type": status_event_type, "loaded": True, "loading": False, "provider": "whisper"} in frames
+    matching = [
+        frame for frame in frames
+        if frame.get("type") == status_event_type
+        and frame.get("loaded") is True
+        and frame.get("loading") is False
+        and frame.get("provider") == "whisper"
+    ]
+    assert matching, "ready fallback must publish legacy loaded status"
     assert not any(frame.get("loading") is True for frame in frames if frame.get("type") == status_event_type)
     assert calls == [("medium", "en")]
     opposite_type = "stt_status" if scope == "candidate" else "candidate_asr_status"

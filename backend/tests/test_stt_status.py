@@ -332,14 +332,19 @@ def test_preload_remote_primary_warms_fallback_only_when_enabled(monkeypatch, pr
 
 def test_preload_whisper_fallback_respects_config(monkeypatch):
     requested = []
-    monkeypatch.setattr(factory, "request_prepare", lambda *a, **k: requested.append((a, k)) or {"phase": "queued"})
+
+    def fake_locked(model_size, language, *, consumer, retry, cfg=None):
+        requested.append((model_size, language, consumer, retry))
+        return {"phase": "queued"}, []
+
+    monkeypatch.setattr(factory, "_request_prepare_locked", fake_locked)
     monkeypatch.setattr(
         core_config,
         "get_config",
         lambda: _stt_cfg(stt_provider="doubao", whisper_preload=True),
     )
     factory.preload_whisper_fallback()
-    assert requested == [((), {"consumer": "fallback"})]
+    assert requested == [("base", "auto", "fallback", False)]
 
     monkeypatch.setattr(
         core_config,

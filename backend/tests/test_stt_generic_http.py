@@ -414,23 +414,32 @@ def test_transcribe_with_fallback_queues_unready_whisper_without_loading(monkeyp
             return "whisper text"
 
     broadcasts: list[dict] = []
-    requests = []
-    monkeypatch.setattr(stt_factory, "request_prepare", lambda *args, **kwargs: requests.append((args, kwargs)))
     monkeypatch.setattr(stt_factory, "get_stt_engine", lambda model_size=None, language=None: _RemoteEngine())
     monkeypatch.setattr(stt_factory, "_is_circuit_open", lambda: False)
     monkeypatch.setattr(stt_factory, "_circuit_record_failure", lambda is_timeout=False, is_auth=False: calls.__setitem__("circuit_failure", calls["circuit_failure"] + 1))
     monkeypatch.setattr(stt_factory, "STTEngine", _FakeWhisper)
     monkeypatch.setattr(stt_factory, "_engine", None)
+    monkeypatch.setattr(stt_factory, "_whisper_engines", {})
+    monkeypatch.setattr(stt_factory, "_whisper_gates", {})
+    monkeypatch.setattr(stt_factory, "_whisper_retired_keys", set())
     monkeypatch.setattr(stt_factory, "_whisper_preload_done", False)
     _patch_broadcast(monkeypatch, broadcasts)
+    monkeypatch.setattr(stt_factory, "_preparation_worker", lambda runtime: None)
+    stt_factory.shutdown_preparation_lane()
+    stt_factory.init_preparation_lane(callback=lambda event: None)
+    try:
+        text = stt_factory.transcribe_with_fallback(np.zeros(16000 * 8, dtype=np.float32), 16000)
 
-    text = stt_factory.transcribe_with_fallback(np.zeros(16000 * 8, dtype=np.float32), 16000)
-
-    assert text == ""
-    assert calls["load"] == 0
-    assert calls["transcribe"] == 0
-    assert calls["circuit_failure"] == 1
-    assert requests == [(("base", "auto"), {"consumer": "fallback"})]
+        assert text == ""
+        assert calls["load"] == 0
+        assert calls["transcribe"] == 0
+        assert calls["circuit_failure"] == 1
+        assert stt_factory._preparation_consumers["fallback"] == ("base", "auto")
+        assert stt_factory._preparation_states[("base", "auto")]["roles"] == ["fallback"]
+        assert stt_factory._preparation_states[("base", "auto")]["phase"] == "queued"
+        assert ("base", "auto") in stt_factory._preparation_pending
+    finally:
+        stt_factory.shutdown_preparation_lane()
 
 
 def test_whisper_fallback_requests_prepare_without_loading(monkeypatch):
@@ -442,16 +451,24 @@ def test_whisper_fallback_requests_prepare_without_loading(monkeypatch):
         lambda: type("Cfg", (), {"whisper_model": "base", "whisper_language": "auto"})(),
     )
     monkeypatch.setattr(stt_factory, "_whisper_engines", {})
+    monkeypatch.setattr(stt_factory, "_whisper_gates", {})
+    monkeypatch.setattr(stt_factory, "_whisper_retired_keys", set())
     monkeypatch.setattr(stt_factory, "_engine", None)
-    requests = []
-    monkeypatch.setattr(stt_factory, "request_prepare", lambda *args, **kwargs: requests.append((args, kwargs)))
+    monkeypatch.setattr(stt_factory, "_preparation_worker", lambda runtime: None)
+    stt_factory.shutdown_preparation_lane()
+    stt_factory.init_preparation_lane(callback=lambda event: None)
+    try:
+        engine = stt_factory._get_whisper_fallback()
 
-    engine = stt_factory._get_whisper_fallback()
-
-    assert engine.is_loaded is False
-    assert requests == [(("base", "auto"), {"consumer": "fallback"})]
-    assert stt_factory._engine_lock.acquire(blocking=False)
-    stt_factory._engine_lock.release()
+        assert engine.is_loaded is False
+        assert stt_factory._preparation_consumers["fallback"] == ("base", "auto")
+        assert stt_factory._preparation_states[("base", "auto")]["roles"] == ["fallback"]
+        assert stt_factory._preparation_states[("base", "auto")]["phase"] == "queued"
+        assert ("base", "auto") in stt_factory._preparation_pending
+        assert stt_factory._engine_lock.acquire(blocking=False)
+        stt_factory._engine_lock.release()
+    finally:
+        stt_factory.shutdown_preparation_lane()
 
 
 def test_candidate_partial_whisper_skips_when_inference_lock_busy(monkeypatch):
