@@ -1,5 +1,6 @@
 from pydantic import BaseModel, Field, field_validator, model_validator
 from typing import Literal, Optional, Any
+from contextlib import contextmanager
 import hashlib
 import hmac
 import json
@@ -7,6 +8,7 @@ import math
 import os
 import secrets
 import shutil
+import tempfile
 import threading
 
 from core.logger import get_logger
@@ -349,8 +351,22 @@ class AppConfig(BaseModel):
         return self.models[idx]
 
 
+class ConfigSaveError(RuntimeError):
+    """Raised when persisting configuration fails; the in-memory config is unchanged."""
+
+
 _config: Optional[AppConfig] = None
 _config_lock = threading.RLock()
+# 配置写入唯一事务锁：update_config 自身、config_update_transaction() 调用者与
+# reconcile/purge 的配置阶段都持有它。可重入，供同线程嵌套 update_config()。
+_config_tx_lock = threading.RLock()
+
+
+@contextmanager
+def config_update_transaction():
+    """Serialize a read-modify-write sequence over config across threads."""
+    with _config_tx_lock:
+        yield
 
 
 def get_config() -> AppConfig:
@@ -362,16 +378,21 @@ def get_config() -> AppConfig:
 
 
 def update_config(updates: dict) -> AppConfig:
+    """Write-then-publish: persist first, publish new config only after the save succeeds."""
     global _config
-    with _config_lock:
-        cfg = get_config()
-        data = cfg.model_dump()
-        for k, v in updates.items():
-            if hasattr(cfg, k):
-                data[k] = v
-        _config = AppConfig(**data)
-        _save_config(_config)
-        return _config
+    with _config_tx_lock:
+        with _config_lock:
+            cfg = get_config()
+            data = cfg.model_dump()
+            for k, v in updates.items():
+                if hasattr(cfg, k):
+                    data[k] = v
+            new_cfg = AppConfig(**data)
+        if not _save_config(new_cfg):
+            raise ConfigSaveError("保存配置失败")
+        with _config_lock:
+            _config = new_cfg
+        return new_cfg
 
 
 def _load_config() -> AppConfig:
@@ -393,14 +414,27 @@ def _load_config() -> AppConfig:
 
 
 def _save_config(cfg: AppConfig) -> bool:
+    tmp_path = None
     try:
         data = cfg.model_dump()
         data.pop("resume_text", None)
-        with open(CONFIG_FILE, "w", encoding="utf-8") as f:
+        config_dir = os.path.dirname(os.path.abspath(CONFIG_FILE))
+        os.makedirs(config_dir, exist_ok=True)
+        fd, tmp_path = tempfile.mkstemp(prefix=".config-", suffix=".tmp", dir=config_dir)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp_path, CONFIG_FILE)
+        tmp_path = None
         return True
     except Exception as e:
         logger.warning("保存配置失败: %s", e, exc_info=True)
+        if tmp_path:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
         return False
 
 
