@@ -13,6 +13,7 @@ available in the web UI settings panel.
 """
 
 import argparse
+import contextlib
 import ctypes
 import os
 import shutil
@@ -48,7 +49,7 @@ def _print_node_help() -> None:
 
 def _run_step(label: str, cmd: list[str], cwd: str) -> bool:
     print(f"[...] {label}")
-    result = subprocess.run(cmd, cwd=cwd)
+    result = subprocess.run(cmd, cwd=cwd, check=False)
     if result.returncode != 0:
         print(f"[ERROR] {label} 失败")
         return False
@@ -101,13 +102,11 @@ def _hidden_creationflags() -> int:
 def _hide_console_window() -> None:
     if not _is_windows():
         return
-    try:
+    with contextlib.suppress(OSError, AttributeError):
         hwnd = ctypes.windll.kernel32.GetConsoleWindow()
         if hwnd:
             time.sleep(0.25)
             ctypes.windll.user32.ShowWindow(hwnd, 0)
-    except Exception:
-        pass
 
 
 def _extract_port(extra_args: list[str]) -> int:
@@ -132,7 +131,7 @@ def _current_primary_stt_provider() -> str:
         with open(os.path.join(BACKEND_DIR, "config.json"), "r", encoding="utf-8") as f:
             data = json.load(f)
         return str(data.get("stt_provider") or "whisper").strip().lower()
-    except Exception:
+    except (OSError, ValueError, AttributeError):
         return "whisper"
 
 
@@ -207,9 +206,8 @@ def parse_args(argv: list[str]) -> tuple[argparse.Namespace, list[str]]:
 def main(argv: list[str] | None = None) -> int:
     args, start_args = parse_args(sys.argv[1:] if argv is None else argv)
 
-    if not args.skip_install:
-        if not install_dependencies():
-            return 1
+    if not args.skip_install and not install_dependencies():
+        return 1
 
     if args.install_only:
         return 0

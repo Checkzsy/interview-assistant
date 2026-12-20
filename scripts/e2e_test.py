@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """End-to-end smoke test: backend API + frontend build."""
 
+import contextlib
 import os
 import subprocess
 import sys
 import time
-import urllib.request
 import urllib.error
+import urllib.request
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 BACKEND_DIR = os.path.join(ROOT, "backend")
@@ -29,7 +30,7 @@ def run_cmd(cmd: list, cwd: str = ROOT, timeout: int = 120) -> tuple[int, str]:
         else:
             exe = shutil.which("npm") or shutil.which("npm.cmd") or "npm"
     cmd = [exe] + cmd[1:]
-    p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout)
+    p = subprocess.run(cmd, cwd=cwd, capture_output=True, text=True, timeout=timeout, check=False)
     out = (p.stdout or "") + (p.stderr or "")
     return p.returncode, out
 
@@ -49,21 +50,19 @@ def wait_for_server(url: str, max_wait: int = 30) -> bool:
 def kill_port(port: int):
     import platform
     system = platform.system()
-    try:
+    with contextlib.suppress(OSError, IndexError):
         if system == "Windows":
-            r = subprocess.run(["netstat", "-ano"], capture_output=True, text=True, encoding="utf-8", errors="replace")
+            r = subprocess.run(["netstat", "-ano"], capture_output=True, text=True, encoding="utf-8", errors="replace", check=False)
             for line in r.stdout.splitlines():
                 if f":{port}" in line and "LISTENING" in line:
                     parts = line.split()
                     pid = parts[-1]
-                    subprocess.run(["taskkill", "/F", "/PID", pid], capture_output=True)
+                    subprocess.run(["taskkill", "/F", "/PID", pid], capture_output=True, check=False)
         else:
-            r = subprocess.run(["lsof", "-ti", f":{port}"], capture_output=True, text=True)
+            r = subprocess.run(["lsof", "-ti", f":{port}"], capture_output=True, text=True, check=False)
             for pid in r.stdout.strip().split():
                 if pid:
-                    subprocess.run(["kill", "-9", pid], capture_output=True)
-    except Exception:
-        pass
+                    subprocess.run(["kill", "-9", pid], capture_output=True, check=False)
 
 
 def main() -> int:
@@ -158,7 +157,7 @@ def main() -> int:
                 if "<!DOCTYPE html>" not in html and "<html" not in html.lower():
                     log("FAIL / 返回内容不是 HTML")
                     return 1
-        except Exception as e:
+        except Exception as e:  # noqa: BLE001 - smoke test reports any request failure
             log(f"FAIL / -> {e}")
             return 1
         log("OK 前端页面可访问")

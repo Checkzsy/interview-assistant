@@ -57,6 +57,8 @@ backend/data/kb_cache/
 # Bundled whisper-base model: staged at build time by
 # backend/scripts/bundle_whisper_base.py, never committed (see ^*.bin above).
 backend/assets/whisper-base/
+# 运行时清理旧缓存后写入的迁移标记（含本机路径，不入库）
+backend/data/whisper-bundled-migration.json
 
 # OS
 .DS_Store
@@ -88,6 +90,8 @@ temp/
 docs/screenshots/review/
 frontend/output/
 output/
+# 本地调研分析文档（仅作本地参考，不入库）
+/docs/research/
 
 # Playwright
 .playwright-cli/

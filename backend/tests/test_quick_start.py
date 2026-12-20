@@ -38,7 +38,7 @@ def test_install_dependencies_runs_python_and_frontend_installs(monkeypatch):
 
     monkeypatch.setattr(quick_start, "_find_npm", lambda: "npm")
 
-    def fake_run(cmd, cwd=None):
+    def fake_run(cmd, cwd=None, check=False):
         calls.append((cmd, cwd))
 
         class Result:

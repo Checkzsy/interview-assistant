@@ -2,6 +2,7 @@
 """Unified launcher for the interview assistant."""
 
 import argparse
+import contextlib
 import importlib
 import os
 import platform
@@ -9,7 +10,6 @@ import shutil
 import socket
 import subprocess
 import sys
-from typing import Optional
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 BACKEND_DIR = os.path.join(ROOT, "backend")
@@ -34,13 +34,11 @@ def _set_utf8_console():
     """Windows: switch active code page to UTF-8 so Unicode chars render."""
     if platform.system() != "Windows":
         return
-    try:
-        subprocess.run(["chcp", "65001"], capture_output=True, shell=True)
+    with contextlib.suppress(OSError, AttributeError, ValueError):
+        subprocess.run(["chcp", "65001"], capture_output=True, shell=True, check=False)
         import io
         sys.stdout = io.TextIOWrapper(sys.stdout.buffer, encoding="utf-8", errors="replace")
         sys.stderr = io.TextIOWrapper(sys.stderr.buffer, encoding="utf-8", errors="replace")
-    except Exception:
-        pass
 
 
 def _hidden_process_kwargs() -> dict:
@@ -58,7 +56,7 @@ def get_local_ip() -> str:
         ip = s.getsockname()[0]
         s.close()
         return ip
-    except Exception:
+    except OSError:
         return "127.0.0.1"
 
 
@@ -68,8 +66,8 @@ def _print_access_info(port: int):
     print(f"  本机访问:   http://localhost:{port}")
     print(f"  局域网访问: http://{ip}:{port}")
     print()
-    print(f"  手机扫码:   打开上方页面 → 右上角设置 → 底部二维码")
-    print(f"  (手机和电脑需在同一 WiFi 下，音频在电脑端采集)")
+    print("  手机扫码:   打开上方页面 → 右上角设置 → 底部二维码")
+    print("  (手机和电脑需在同一 WiFi 下，音频在电脑端采集)")
     print()
 
 
@@ -81,7 +79,8 @@ def _pip_install(packages: list[str]):
     """Install packages using the *current* Python interpreter."""
     print(f"[...] 正在安装: {' '.join(packages)}")
     r = subprocess.run(
-        [sys.executable, "-m", "pip", "install", "--quiet", *packages]
+        [sys.executable, "-m", "pip", "install", "--quiet", *packages],
+        check=False,
     )
     return r.returncode == 0
 
@@ -107,9 +106,10 @@ def ensure_python_deps():
         return  # all good
 
     print(f"[WARN] 缺少 Python 依赖: {', '.join(missing)}")
-    print(f"[...] 尝试自动安装 backend/requirements.txt ...")
+    print("[...] 尝试自动安装 backend/requirements.txt ...")
     r = subprocess.run(
-        [sys.executable, "-m", "pip", "install", "-r", REQUIREMENTS, "--quiet"]
+        [sys.executable, "-m", "pip", "install", "-r", REQUIREMENTS, "--quiet"],
+        check=False,
     )
     if r.returncode != 0:
         _print_dep_help()
@@ -146,7 +146,7 @@ def _print_dep_help():
     print("    conda activate <your-env>")
 
 
-def _find_npx() -> Optional[str]:
+def _find_npx() -> str | None:
     """Return path to npx, or None if not found.
 
     On Windows, prefer the .cmd variant: package managers like fnm put an
@@ -159,7 +159,7 @@ def _find_npx() -> Optional[str]:
     return shutil.which("npx")
 
 
-def _find_npm() -> Optional[str]:
+def _find_npm() -> str | None:
     if platform.system() == "Windows":
         return shutil.which("npm.cmd") or shutil.which("npm")
     return shutil.which("npm")
@@ -214,11 +214,11 @@ def build_frontend(force: bool = False):
     print("[...] 构建前端...")
     if not os.path.isdir(os.path.join(FRONTEND_DIR, "node_modules")):
         print("  安装前端 npm 依赖...")
-        r = subprocess.run([npm, "install"], cwd=FRONTEND_DIR, **_hidden_process_kwargs())
+        r = subprocess.run([npm, "install"], cwd=FRONTEND_DIR, check=False, **_hidden_process_kwargs())
         if r.returncode != 0:
             print("[ERROR] npm install 失败")
             return False
-    r = subprocess.run([npm, "run", "build"], cwd=FRONTEND_DIR, **_hidden_process_kwargs())
+    r = subprocess.run([npm, "run", "build"], cwd=FRONTEND_DIR, check=False, **_hidden_process_kwargs())
     if r.returncode != 0:
         print("[ERROR] 前端构建失败")
         return False
@@ -237,7 +237,7 @@ def ensure_electron():
         return False
 
     print("[...] 安装 Electron 依赖...")
-    r = subprocess.run([npm, "install"], cwd=DESKTOP_DIR, **_hidden_process_kwargs())
+    r = subprocess.run([npm, "install"], cwd=DESKTOP_DIR, check=False, **_hidden_process_kwargs())
     return r.returncode == 0
 
 
@@ -329,7 +329,7 @@ def run_desktop_mode(port: int):
         print("  手动安装: cd desktop && npm install")
         print()
         print("  或者直接用无 Electron 模式启动:")
-        print(f"    python start.py --mode network")
+        print("    python start.py --mode network")
         sys.exit(1)
 
     # Electron 自行探测有限候选端口；这里不检查默认端口，避免挡住第二实例揭示旧窗口。
@@ -361,7 +361,7 @@ def run_desktop_mode(port: int):
 
     # 到这里说明已经是无窗口模式了（或者不是 Windows）
     env = {**os.environ, "PORT": str(port), HIDE_CONSOLE_ENV: "1"}
-    proc = subprocess.run([npx, "electron", "."], cwd=DESKTOP_DIR, env=env, **_hidden_process_kwargs())
+    proc = subprocess.run([npx, "electron", "."], cwd=DESKTOP_DIR, env=env, check=False, **_hidden_process_kwargs())
     sys.exit(proc.returncode)
 
 
@@ -409,7 +409,7 @@ def main():
     print()
 
     # Python 版本检查
-    if sys.version_info < (3, 10):
+    if sys.version_info < (3, 10):  # noqa: UP036 - 仍需在旧版本 Python 上给出升级提示
         print(f"[ERROR] 需要 Python 3.10+，当前版本: {sys.version}")
         print("  请升级 Python: https://www.python.org/downloads/")
         sys.exit(1)
@@ -422,13 +422,12 @@ def main():
     if not args.skip_dep_check:
         ensure_python_deps()
 
-    if not args.no_build:
-        if not build_frontend(force=args.rebuild):
-            print()
-            print("  前端构建失败，可以用 --no-build 跳过（需先手动构建）：")
-            print(f"    cd frontend && npm install && npm run build && cd ..")
-            print(f"    python start.py --no-build")
-            sys.exit(1)
+    if not args.no_build and not build_frontend(force=args.rebuild):
+        print()
+        print("  前端构建失败，可以用 --no-build 跳过（需先手动构建）：")
+        print("    cd frontend && npm install && npm run build && cd ..")
+        print("    python start.py --no-build")
+        sys.exit(1)
 
     mode_label = "Electron 桌面窗口" if args.mode == "desktop" else "局域网浏览器"
     print(f"  模式: {mode_label}  端口: {args.port}")
