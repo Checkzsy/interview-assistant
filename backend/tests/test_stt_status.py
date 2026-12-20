@@ -362,12 +362,12 @@ def test_preload_local_primary_goes_through_preparation_lane(monkeypatch):
     _stub_slow_startup(monkeypatch)
     monkeypatch.setattr(main, "get_config", lambda: cfg)
     monkeypatch.setattr(main, "get_stt_engine", lambda: pytest.fail("local primary must use the lane"))
-    monkeypatch.setattr(main, "request_prepare", lambda *a, **k: calls.append((a, k)) or {"phase": "queued"})
+    monkeypatch.setattr(main, "request_prepare_configured", lambda consumer: calls.append(consumer) or {"phase": "queued"})
     monkeypatch.setattr(main, "preload_whisper_fallback", lambda: None)
 
     main._preload_stt()
 
-    assert calls == [(("small", "zh"), {"consumer": "main"})]
+    assert calls == ["main"]
 
 
 @pytest.mark.parametrize("preload", [False, True])
@@ -379,14 +379,16 @@ def test_preload_remote_primary_warms_fallback_only_when_enabled(monkeypatch, pr
     _stub_slow_startup(monkeypatch)
     monkeypatch.setattr(main, "get_config", lambda: cfg)
     monkeypatch.setattr(main, "get_stt_engine", lambda: _fake_engine())
-    monkeypatch.setattr(main, "request_prepare", lambda *a, **k: pytest.fail("remote primary must not prepare local"))
+    monkeypatch.setattr(main, "request_prepare_configured", lambda *a, **k: pytest.fail("remote primary must not prepare local"))
     monkeypatch.setattr(main, "preload_whisper_fallback", lambda: warm.append(1))
     monkeypatch.setattr(main.ws, "broadcast", lambda data: sent.append(data))
 
     main._preload_stt()
 
     assert warm == [1]
-    assert sent == [{"type": "stt_status", "loaded": True, "loading": False, "provider": "generic"}]
+    assert sent == [main.legacy_status_payload(
+        "stt_status", loaded=True, loading=False, provider="generic"
+    )]
 
 
 def test_preload_whisper_fallback_respects_config(monkeypatch):
@@ -952,9 +954,10 @@ def test_stt_test_waits_for_real_preparation_lane(monkeypatch):
         assert released.wait(3)
         engine._model = object()
 
+    cfg = _stt_cfg(whisper_model="small", whisper_language="zh")
+    monkeypatch.setattr(core_config, "get_config", lambda: cfg)
     monkeypatch.setattr(engines.STTEngine, "load_model", fake_load)
     factory.init_preparation_lane()
-    cfg = _stt_cfg(whisper_model="small", whisper_language="zh")
     version = core_config.stt_config_fingerprint(cfg)
     transcoded = []
     _stub_test_io(monkeypatch, cfg)

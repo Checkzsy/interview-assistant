@@ -30,8 +30,11 @@ from services.stt import (
 from services.stt.factory import (
     get_preparation_snapshot,
     get_ready,
+    legacy_status_payload,
     release_prepare_consumer,
     request_prepare,
+    request_prepare_configured,
+    whisper_engine_lease,
 )
 from api.common import get_model_health
 from api.realtime.ws import broadcast
@@ -1067,20 +1070,20 @@ def start_nonblocking(device_id: Optional[int] = None, candidate_mic_device_id: 
             with conversation_lock:
                 session.last_candidate_mic_device_id = _UNSET_DEVICE_ID
             _elog.warning("CANDIDATE_ASR_START_FAIL device=%s err=%s", candidate_mic_device_id, exc)
-            broadcast({
-                "type": "candidate_asr_status",
-                "loaded": False,
-                "loading": False,
-                "provider": "off",
-                "error": str(exc)[:160],
-                "reason": "mic_unavailable",
-                "safe_degraded": True,
-            })
+            broadcast(legacy_status_payload(
+                "candidate_asr_status",
+                loaded=False,
+                loading=False,
+                provider="off",
+                error=str(exc)[:160],
+                reason="mic_unavailable",
+                safe_degraded=True,
+            ))
     elif device_id is not None:
         with conversation_lock:
             session.last_candidate_mic_device_id = _UNSET_DEVICE_ID
         reason = "disabled" if not bool(getattr(cfg, "candidate_asr_enabled", False)) else "missing_or_same_device"
-        broadcast({"type": "candidate_asr_status", "loaded": False, "loading": False, "provider": "off", "reason": reason})
+        broadcast(legacy_status_payload("candidate_asr_status", loaded=False, loading=False, provider="off", reason=reason))
 
     # 创建 review session（如果满足条件）
     review_integration.on_assist_start(
@@ -1289,26 +1292,26 @@ def unpause_interview(device_id: Optional[int] = None, candidate_mic_device_id: 
         except Exception as exc:
             next_candidate_id = _UNSET_DEVICE_ID
             _elog.warning("CANDIDATE_ASR_RESUME_FAIL err=%s", exc)
-            broadcast({
-                "type": "candidate_asr_status",
-                "loaded": False,
-                "loading": False,
-                "provider": "off",
-                "error": str(exc)[:160],
-                "reason": "mic_unavailable",
-                "safe_degraded": True,
-            })
+            broadcast(legacy_status_payload(
+                "candidate_asr_status",
+                loaded=False,
+                loading=False,
+                provider="off",
+                error=str(exc)[:160],
+                reason="mic_unavailable",
+                safe_degraded=True,
+            ))
     elif _is_valid_device_id(next_candidate_id) and not candidate_device_valid:
         reason = "disabled" if not candidate_enabled else "missing_or_same_device"
         next_candidate_id = _UNSET_DEVICE_ID
         if should_resume_candidate or candidate_mic_device_id is not None:
-            broadcast({
-                "type": "candidate_asr_status",
-                "loaded": False,
-                "loading": False,
-                "provider": "off",
-                "reason": reason,
-            })
+            broadcast(legacy_status_payload(
+                "candidate_asr_status",
+                loaded=False,
+                loading=False,
+                provider="off",
+                reason=reason,
+            ))
     _candidate_flush_event.clear()
     _pause_event.clear()
     with conversation_lock:
@@ -1461,61 +1464,78 @@ def _preparation_lane_active() -> bool:
 
 
 def _prepare_main_engine(cfg, engine, publish):
-    """Resolve the main engine without waiting on a download.
+    """Prepare the main engine without waiting on a download.
 
-    Returns the engine to use. A terminal preparation error is published once
-    and respected: re-publishing ``loading=True`` after it would leave the
-    legacy status channel spinning forever, because the ASR worker skips every
-    segment until an explicit retry.
+    Always returns ``None``; whisper loading and transcribing go through a
+    key-resolved lease so no bare or retired engine leaks past it. A
+    preparation error is published once via the stamped legacy payload.
     """
-    if engine.is_loaded:
-        return engine
     provider = getattr(cfg, "stt_provider", "whisper")
     if provider != "whisper":
-        engine.load_model()
-        publish({
-            "type": "stt_status",
-            "loaded": bool(engine.is_loaded),
-            "loading": False,
-            "provider": provider,
-        })
-        return engine
-    if not _preparation_lane_active():
-        # Router-only/test mounts have no lifespan-managed lane; keep legacy load.
-        engine.load_model()
-        publish({
-            "type": "stt_status",
-            "loaded": bool(engine.is_loaded),
-            "loading": False,
-            "provider": provider,
-        })
-        return engine
+        if not engine.is_loaded:
+            engine.load_model()
+            publish(legacy_status_payload(
+                "stt_status",
+                loaded=bool(engine.is_loaded),
+                loading=False,
+                provider=provider,
+            ))
+        return None
     model = getattr(cfg, "whisper_model", "base") or "base"
     language = getattr(cfg, "whisper_language", "auto") or "auto"
-    state = request_prepare(model, language, consumer="main") or {}
+    if not _preparation_lane_active():
+        # Router-only/test mounts have no lifespan-managed lane; keep legacy load
+        # inside a lease so a key retired mid-flight skips loading.
+        with whisper_engine_lease(model, language, fallback=False) as leased:
+            if leased is None:
+                return None
+            if not leased.is_loaded:
+                leased.load_model()
+            publish(legacy_status_payload(
+                "stt_status",
+                loaded=bool(leased.is_loaded),
+                loading=False,
+                provider=provider,
+            ))
+        return None
+    state = request_prepare_configured("main") or {}
     ready_engine = get_ready(model, language)
     if ready_engine is not None:
-        return ready_engine
+        # Publish the ready frame while still holding the lease: a concurrent
+        # retire defers closing this engine until the frame is out.
+        with whisper_engine_lease(model, language, fallback=False) as leased:
+            if leased is None:
+                return None
+            publish(legacy_status_payload(
+                "stt_status",
+                loaded=bool(leased.is_loaded),
+                loading=False,
+                provider=provider,
+            ))
+        return None
     # Only terminal outcomes are published from here: downloading progress
     # already arrives through the lane bridge, and re-reading a snapshot to
     # publish "loading" could race the worker failing in between, leaving the
     # legacy channel spinning after an error.
     if state.get("phase") == "error":
-        publish({
-            "type": "stt_status",
-            "loaded": False,
-            "loading": False,
-            "provider": provider,
-            "error": state.get("error"),
-        })
-    return engine
-
+        publish(legacy_status_payload(
+            "stt_status",
+            loaded=False,
+            loading=False,
+            provider=provider,
+            error=state.get("error"),
+        ))
+    return None
 
 def _run_interview_worker(group: _RecordingGroup):
     broadcast = lambda data: _group_broadcast(group, data)
     _append_transcription_fragment = lambda *args: _group_append_transcription(group, *args)
     cfg = get_config()
-    engine = get_stt_engine()
+    provider = getattr(cfg, "stt_provider", "whisper")
+    # Only remote providers keep a long-lived engine object; whisper resolves
+    # per-call through a key lease inside _prepare_main_engine and the
+    # transcription helpers, so no pre-resolved whisper engine is held here.
+    engine = get_stt_engine() if provider != "whisper" else None
     if not _group_is_current(group) or group.stop_event.is_set():
         return
     runtime = group.runtime or _new_interviewer_runtime()
@@ -1528,11 +1548,16 @@ def _run_interview_worker(group: _RecordingGroup):
         _set_interviewer_runtime(runtime)
         _set_partial_transcription("")
 
-    engine = _prepare_main_engine(cfg, engine, broadcast)
+    _prepare_main_engine(cfg, engine, broadcast)
     if not _group_is_current(group) or group.stop_event.is_set():
         return
-    if engine.is_loaded:
-        _group_broadcast(group, {"type": "stt_status", "loaded": True, "loading": False, "provider": getattr(cfg, "stt_provider", "whisper")})
+    if engine is not None and engine.is_loaded:
+        _group_broadcast(group, legacy_status_payload(
+            "stt_status",
+            loaded=True,
+            loading=False,
+            provider=provider,
+        ))
 
     vad = VADBuffer(
         sample_rate=AudioCapture.SAMPLE_RATE,
@@ -1799,7 +1824,7 @@ def _preload_candidate_whisper_async(provider: str, model: str, language: str, g
     state = request_prepare(model, language, consumer="candidate") or {}
     phase = state.get("phase")
     if phase == "ready":
-        publish({"type": "candidate_asr_status", "loaded": True, "loading": False, "provider": "whisper"})
+        publish(legacy_status_payload("candidate_asr_status", loaded=True, loading=False, provider="whisper"))
     elif phase == "error":
         _elog.warning(
             "CANDIDATE_ASR_PRELOAD_FAIL model=%s language=%s err=%s",
@@ -1807,26 +1832,31 @@ def _preload_candidate_whisper_async(provider: str, model: str, language: str, g
             language,
             state.get("error"),
         )
-        publish({
-            "type": "candidate_asr_status",
-            "loaded": False,
-            "loading": False,
-            "provider": "whisper",
-        })
+        publish(legacy_status_payload(
+            "candidate_asr_status",
+            loaded=False,
+            loading=False,
+            provider="whisper",
+        ))
+    elif phase == "retired":
+        return
     else:
-        publish({"type": "candidate_asr_status", "loaded": False, "loading": True, "provider": "whisper"})
+        publish(legacy_status_payload("candidate_asr_status", loaded=False, loading=True, provider="whisper"))
 
 
 def preload_candidate_asr_if_enabled() -> None:
     cfg = get_config()
     if not bool(getattr(cfg, "candidate_asr_enabled", False)):
         return
-    provider, model, language, _allow_remote = _candidate_provider_config(cfg)
+    provider, _model, _language, _allow_remote = _candidate_provider_config(cfg)
     if provider != "whisper":
         return
-    broadcast({"type": "candidate_asr_status", "loaded": False, "loading": True, "provider": "whisper"})
-    _preload_candidate_whisper_async(provider, model, language)
-
+    state = request_prepare_configured("candidate") or {}
+    phase = state.get("phase")
+    if phase == "ready":
+        broadcast(legacy_status_payload("candidate_asr_status", loaded=True, loading=False, provider="whisper"))
+    elif phase == "error":
+        broadcast(legacy_status_payload("candidate_asr_status", loaded=False, loading=False, provider="whisper"))
 
 def _publish_candidate_transcription(
     session,
@@ -1923,7 +1953,7 @@ def _run_candidate_worker(group: _RecordingGroup):
         streaming_enabled,
         streaming_interval_ms,
     )
-    broadcast({"type": "candidate_asr_status", "loaded": False, "loading": provider == "whisper", "provider": provider})
+    broadcast(legacy_status_payload("candidate_asr_status", loaded=False, loading=provider == "whisper", provider=provider))
     _preload_candidate_whisper_async(provider, model, language, group)
 
     vad = VADBuffer(
@@ -2006,10 +2036,10 @@ def _run_candidate_worker(group: _RecordingGroup):
                     segment_id=current_segment_id,
                     is_final=True,
                 )
-                broadcast({"type": "candidate_asr_status", "loaded": True, "loading": False, "provider": final_provider})
+                broadcast(legacy_status_payload("candidate_asr_status", loaded=True, loading=False, provider=final_provider))
         except Exception as e:
             _elog.error("Candidate ASR transcribe error: %s", e, exc_info=True)
-            broadcast({"type": "candidate_asr_status", "loaded": False, "loading": False, "provider": final_provider, "error": str(e)[:160]})
+            broadcast(legacy_status_payload("candidate_asr_status", loaded=False, loading=False, provider=final_provider, error=str(e)[:160]))
         finally:
             with _recording_lock:
                 if _group_is_current(group):
@@ -2154,7 +2184,7 @@ def _run_candidate_worker(group: _RecordingGroup):
             _finalize_candidate_audio(remaining, "FLUSH_FINAL")
     except Exception as e:
         _elog.error("Candidate ASR worker crashed: %s", e, exc_info=True)
-        broadcast({"type": "candidate_asr_status", "loaded": False, "loading": False, "provider": provider, "error": str(e)[:160]})
+        broadcast(legacy_status_payload("candidate_asr_status", loaded=False, loading=False, provider=provider, error=str(e)[:160]))
 
 
 # ---------------------------------------------------------------------------

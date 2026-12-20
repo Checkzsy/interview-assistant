@@ -27,8 +27,9 @@ from services.stt import get_stt_engine
 from services.stt.factory import (
     get_preparation_runtime_id,
     init_preparation_lane,
+    legacy_status_payload,
     preload_whisper_fallback,
-    request_prepare,
+    request_prepare_configured,
     shutdown_preparation_lane,
 )
 from services.storage import job_tracker, knowledge, resume_history
@@ -152,6 +153,7 @@ def _publish_stt_preparation(event: dict) -> None:
 
 
 def _preload_stt():
+    cfg = None
     try:
         from services.storage.paths import data_dir
         from services.stt.engines import _prune_superseded_whisper_cache
@@ -166,17 +168,39 @@ def _preload_stt():
         if cfg.stt_provider in ("doubao", "generic"):
             # 远程主识别照常工作；whisper_preload 只决定是否预取降级模型。
             engine = get_stt_engine()
-            ws.broadcast({"type": "stt_status", "loaded": bool(engine.is_loaded), "loading": False, "provider": cfg.stt_provider})
+            ws.broadcast(legacy_status_payload(
+                "stt_status",
+                loaded=bool(engine.is_loaded),
+                loading=False,
+                provider=cfg.stt_provider,
+            ))
         else:
-            ws.broadcast({"type": "stt_status", "loaded": False, "loading": True, "provider": cfg.stt_provider})
-            request_prepare(
-                cfg.whisper_model or "base",
-                cfg.whisper_language or "auto",
-                consumer="main",
-            )
+            state = request_prepare_configured("main") or {}
+            phase = state.get("phase")
+            if phase == "ready":
+                ws.broadcast(legacy_status_payload(
+                    "stt_status",
+                    loaded=True,
+                    loading=False,
+                    provider=cfg.stt_provider,
+                ))
+            elif phase == "error":
+                ws.broadcast(legacy_status_payload(
+                    "stt_status",
+                    loaded=False,
+                    loading=False,
+                    provider=cfg.stt_provider,
+                    error=state.get("error"),
+                ))
     except Exception as e:
         _log.error("STT preload failed: %s", e, exc_info=True)
-        ws.broadcast({"type": "stt_status", "loaded": False, "loading": False, "provider": get_config().stt_provider, "error": str(e)})
+        ws.broadcast(legacy_status_payload(
+            "stt_status",
+            loaded=False,
+            loading=False,
+            provider=getattr(cfg, "stt_provider", "whisper"),
+            error=str(e),
+        ))
     try:
         preload_whisper_fallback()
     except Exception as e:

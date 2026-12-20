@@ -28,10 +28,14 @@ from services.stt.factory import (
     get_preparation_snapshot_with_version,
     get_preparation_version_stamp,
     get_ready,
+    normalize_whisper_key,
     reconcile_preparation,
     request_prepare,
     run_preparation_actions,
     transcribe_whisper_for_test,
+    whisper_endpoint_gate,
+    whisper_engine_use,
+    whisper_lease_revalidate,
 )
 from api.common.config_payload import build_config_payload
 from api.common.model_health import (
@@ -66,6 +70,15 @@ def _has_enabled_model(models: list) -> bool:
 
 def _committed_config_version() -> str:
     return get_preparation_version_stamp(cfg_getter=get_config)["config_version"]
+
+
+def _stale_stt_response() -> dict:
+    return {
+        "ok": False,
+        "stale": True,
+        "config_version": _committed_config_version(),
+        "detail": "STT 配置已变更，请重新保存后测试",
+    }
 
 
 class SttTestRequest(BaseModel):
@@ -772,15 +785,18 @@ async def api_stt_test(body: Optional[SttTestRequest] = None):
     if whisper_target is not None:
         state = request_prepare(*whisper_target, consumer="main", retry=body.retry) or {}
         engine = get_ready(*whisper_target)
-        if engine is None and state.get("phase") in {"error", "uninitialized"}:
-            return {
-                "ok": False,
-                "pending": False,
-                "config_version": _committed_config_version(),
-                "state": state,
-                "detail": str(state.get("error") or "模型准备失败，请重试")[:200],
-            }
         if engine is None:
+            gate = whisper_endpoint_gate(whisper_target, state, cfg_getter=get_config)
+            if gate == "stale":
+                return _stale_stt_response()
+            if gate == "error":
+                return {
+                    "ok": False,
+                    "pending": False,
+                    "config_version": _committed_config_version(),
+                    "state": state,
+                    "detail": str(state.get("error") or "模型准备失败，请重试")[:200],
+                }
             return {
                 "ok": False,
                 "pending": True,
@@ -803,6 +819,13 @@ async def api_stt_test(body: Optional[SttTestRequest] = None):
             "config_version": _committed_config_version(),
         }
 
+    token = None
+    if whisper_target is not None:
+        token = whisper_engine_use(engine)
+        if token is None:
+            _stt_test_lock.release()
+            return _stale_stt_response()
+
     state_lock = threading.Lock()
     started = False
     cancelled = False
@@ -814,6 +837,10 @@ async def api_stt_test(body: Optional[SttTestRequest] = None):
                 return
             started = True
         try:
+            if token is not None and not whisper_lease_revalidate(
+                token, whisper_target, version, cfg_getter=get_config
+            )["fresh"]:
+                return _stale_stt_response()
             from services.audio import load_wav_file
             wav_path = Path(__file__).resolve().parents[2] / "assets" / "preflight_phrase.wav"
             if wav_path.exists():
@@ -824,6 +851,10 @@ async def api_stt_test(body: Optional[SttTestRequest] = None):
                 audio = _np.zeros(int(sr * 1.5), dtype=_np.float32)
             if whisper_target is not None:
                 result = transcribe_whisper_for_test(engine, audio, sr, timeout=2.0)
+                if not whisper_lease_revalidate(
+                    token, whisper_target, version, cfg_getter=get_config
+                )["fresh"]:
+                    return _stale_stt_response()
             else:
                 result = engine.transcribe(audio, sample_rate=sr)
             if not (result or "").strip():
@@ -838,6 +869,8 @@ async def api_stt_test(body: Optional[SttTestRequest] = None):
                 "config_version": _committed_config_version(),
             }
         finally:
+            if token is not None:
+                token.release()
             _stt_test_lock.release()
 
     try:
@@ -848,6 +881,8 @@ async def api_stt_test(body: Optional[SttTestRequest] = None):
         with state_lock:
             if not started:
                 cancelled = True
+                if token is not None:
+                    token.release()
                 _stt_test_lock.release()
         if isinstance(e, Exception):
             return {"ok": False, "detail": str(e)[:200], "config_version": _committed_config_version()}
@@ -855,11 +890,21 @@ async def api_stt_test(body: Optional[SttTestRequest] = None):
 
 
 async def _legacy_stt_test():
+    cfg = get_config()
+    entry_version = _committed_config_version()
+    whisper_mode = (getattr(cfg, "stt_provider", "whisper") or "whisper") == "whisper"
+    expected_key = normalize_whisper_key(None, None, cfg) if whisper_mode else None
     if not _stt_test_lock.acquire(blocking=False):
         return {"ok": False, "detail": "STT 测试繁忙，请等待当前测试结束后重试"}
 
+    token = None
     try:
         engine = get_stt_engine()
+        if whisper_mode:
+            token = whisper_engine_use(engine)
+            if token is None:
+                _stt_test_lock.release()
+                return _stale_stt_response()
     except BaseException as e:
         # Engine construction failed before any transcription started; the slot
         # was never handed to a worker, so return it here, including cancellation.
@@ -879,6 +924,10 @@ async def _legacy_stt_test():
                 return
             started = True
         try:
+            if token is not None and not whisper_lease_revalidate(
+                token, expected_key, entry_version, cfg_getter=get_config
+            )["fresh"]:
+                return _stale_stt_response()
             from services.audio import load_wav_file
             wav_path = Path(__file__).resolve().parents[2] / "assets" / "preflight_phrase.wav"
             if wav_path.exists():
@@ -889,12 +938,22 @@ async def _legacy_stt_test():
                 audio = _np.zeros(int(sr * 1.5), dtype=_np.float32)
             if isinstance(engine, STTEngine):
                 result = transcribe_whisper_for_test(engine, audio, sr)
+                if token is not None and not whisper_lease_revalidate(
+                    token, expected_key, entry_version, cfg_getter=get_config
+                )["fresh"]:
+                    return _stale_stt_response()
             else:
                 result = engine.transcribe(audio, sample_rate=sr)
+                if whisper_mode and not whisper_lease_revalidate(
+                    token, expected_key, entry_version, cfg_getter=get_config
+                )["fresh"]:
+                    return _stale_stt_response()
             if not (result or "").strip():
                 return {"ok": False, "detail": "引擎返回空文本，请检查接口兼容性或模型配置"}
             return {"ok": True, "text": result}
         finally:
+            if token is not None:
+                token.release()
             _stt_test_lock.release()
 
     try:
@@ -905,6 +964,8 @@ async def _legacy_stt_test():
         with state_lock:
             if not started:
                 cancelled = True
+                if token is not None:
+                    token.release()
                 _stt_test_lock.release()
         if isinstance(e, Exception):
             return {"ok": False, "detail": str(e)[:200]}

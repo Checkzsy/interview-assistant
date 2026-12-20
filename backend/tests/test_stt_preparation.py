@@ -381,6 +381,7 @@ def test_fallback_outside_lifespan_also_keeps_the_legacy_synchronous_load(monkey
 
 
 def test_fallback_queues_without_loading_when_the_lane_is_managed(monkeypatch, lane):
+    lane_cfg(monkeypatch, whisper_model="small", whisper_language="zh")
     loads = []
 
     class _Engine:
@@ -388,15 +389,21 @@ def test_fallback_queues_without_loading_when_the_lane_is_managed(monkeypatch, l
             self.is_loaded = False
             self.model_size = "small"
             self.language = "zh"
+            self.close_calls = 0
 
         def load_model(self, progress=None, retry=False):
-            loads.append(True)
+            loads.append((threading.current_thread() is threading.main_thread(), progress is None))
+            self.is_loaded = True
+
+        def close(self):
+            self.close_calls += 1
 
     engine = _Engine()
-    monkeypatch.setattr(factory, "get_stt_engine", lambda **kwargs: engine)
+    monkeypatch.setattr(factory, "_create_whisper_engine", lambda *args, **kwargs: engine)
 
     assert factory._whisper_transcribe_fallback(np.zeros(1600), 16000, "interviewer", "zh") == ""
-    assert loads == []
+    # The lane worker may dequeue and load asynchronously; the synchronous caller must not.
+    assert (True, True) not in loads
     assert factory.get_preparation_snapshot()["states"][0]["roles"] == ["fallback"]
 
 

@@ -21,6 +21,7 @@ if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
 pipeline = importlib.import_module("api.assist.pipeline")
+from services.stt import factory  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -95,6 +96,17 @@ class _RecordingAudioCapture:
 def _wire_common_fakes(monkeypatch, audio_capture, session, *, gc_counter=None):
     """统一打桩 _interview_worker 的全部外部依赖."""
 
+    # 每个用例都从全新的 whisper 生命周期状态起步；用 setattr 整体替换而非就地
+    # clear()，以便 monkeypatch 还原后不残留之前用例创建/退役的引擎与 gate。
+    monkeypatch.setattr(factory, "_whisper_engines", {})
+    monkeypatch.setattr(factory, "_whisper_gates", {})
+    monkeypatch.setattr(factory, "_engine", None)
+    monkeypatch.setattr(factory, "_whisper_retired_keys", set())
+    monkeypatch.setattr(factory, "_whisper_preload_done", False)
+    monkeypatch.setattr(factory, "_whisper_preload_identity", None)
+    monkeypatch.setattr(factory, "_preparation_committed_cfg", None)
+    monkeypatch.setattr(factory, "_preparation_config_version", None)
+    monkeypatch.setattr(factory, "_create_whisper_engine", lambda *a, **k: _FakeEngine())
     monkeypatch.setattr(pipeline, "audio_capture", audio_capture)
     monkeypatch.setattr(pipeline, "get_stt_engine", lambda: _FakeEngine())
     monkeypatch.setattr(pipeline, "get_session", lambda: session)
@@ -163,6 +175,7 @@ def test_stopped_worker_cannot_resume_after_new_recording_starts(monkeypatch, re
     cfg = type("Cfg", (), {"assist_stop_answer_wait_sec": 0})()
     monkeypatch.setattr(pipeline, "get_config", lambda: cfg)
     monkeypatch.setattr(pipeline, "get_stt_engine", lambda: _BlockingEngine())
+    monkeypatch.setattr(factory, "_create_whisper_engine", lambda *a, **k: _BlockingEngine())
     monkeypatch.setattr(pipeline, "_candidate_audio_capture", _RecordingAudioCapture())
     monkeypatch.setattr(pipeline, "_device_is_loopback", lambda device_id: True)
     monkeypatch.setattr(pipeline, "cancel_answer_work", lambda **kwargs: None)
@@ -361,7 +374,7 @@ def test_main_worker_requests_prepare_without_calling_load_model(monkeypatch):
             raise AssertionError("recording worker must not load/download")
 
     monkeypatch.setattr(pipeline, "get_stt_engine", lambda: _UnreadyEngine())
-    monkeypatch.setattr(pipeline, "request_prepare", lambda *args, **kwargs: requests.append((args, kwargs)) or {"phase": "error", "error": "download failed"}, raising=False)
+    monkeypatch.setattr(pipeline, "request_prepare_configured", lambda *args, **kwargs: requests.append((args, kwargs)) or {"phase": "error", "error": "download failed"}, raising=False)
     monkeypatch.setattr(pipeline, "get_ready", lambda *args: None, raising=False)
     monkeypatch.setattr(pipeline, "_preparation_lane_active", lambda: True)
     monkeypatch.setattr(pipeline, "broadcast", events.append)
@@ -370,7 +383,7 @@ def test_main_worker_requests_prepare_without_calling_load_model(monkeypatch):
 
     pipeline._interview_worker()
 
-    assert requests == [(("medium", "zh"), {"consumer": "main"})]
+    assert requests == [(("main",), {})]
     assert not any(event.get("type") == "error" for event in events)
 
 
@@ -542,10 +555,16 @@ def test_worker_initialization_failure_releases_capture(monkeypatch):
     session = _FakeSession()
     _wire_common_fakes(monkeypatch, audio, session)
 
-    def broken_engine():
+    def broken_engine(*args, **kwargs):
         raise RuntimeError("model initialization failed")
 
-    monkeypatch.setattr(pipeline, "get_stt_engine", broken_engine)
+    monkeypatch.setattr(factory, "_create_whisper_engine", broken_engine)
+    cfg = type("Cfg", (), {
+        "stt_provider": "whisper",
+        "whisper_model": "base",
+        "whisper_language": "auto",
+    })()
+    monkeypatch.setattr(pipeline, "get_config", lambda: cfg)
     pipeline._interview_worker()
 
     assert audio.stop_calls == ["assist"]

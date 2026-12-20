@@ -443,21 +443,22 @@ def test_main_prepare_error_is_not_overwritten_by_loading_status(monkeypatch: py
     monkeypatch.setattr(pipeline, "get_preparation_snapshot", lambda: {"runtime_id": "rt"}, raising=False)
     monkeypatch.setattr(
         pipeline,
-        "request_prepare",
+        "request_prepare_configured",
         lambda *args, **kwargs: {"phase": "error", "error": "medium 下载失败：连接超时", "attempt_id": "a1"},
         raising=False,
     )
     monkeypatch.setattr(pipeline, "get_ready", lambda *args, **kwargs: None, raising=False)
 
-    assert pipeline._prepare_main_engine(cfg, engine, broadcasts.append) is engine
+    from services.stt import factory
+    assert pipeline._prepare_main_engine(cfg, engine, broadcasts.append) is None
     assert [item for item in broadcasts if item["type"] == "stt_status"] == [
-        {
-            "type": "stt_status",
-            "loaded": False,
-            "loading": False,
-            "provider": "whisper",
-            "error": "medium 下载失败：连接超时",
-        }
+        factory.legacy_status_payload(
+            "stt_status",
+            loaded=False,
+            loading=False,
+            provider="whisper",
+            error="medium 下载失败：连接超时",
+        )
     ]
 
 
@@ -472,10 +473,10 @@ def test_main_prepare_does_not_publish_a_transient_frame(monkeypatch: pytest.Mon
     engine = SimpleNamespace(is_loaded=False)
     cfg = SimpleNamespace(stt_provider="whisper", whisper_model="medium", whisper_language="zh")
     monkeypatch.setattr(pipeline, "get_preparation_snapshot", lambda: {"runtime_id": "rt"}, raising=False)
-    monkeypatch.setattr(pipeline, "request_prepare", lambda *args, **kwargs: {"phase": "downloading"}, raising=False)
+    monkeypatch.setattr(pipeline, "request_prepare_configured", lambda *args, **kwargs: {"phase": "downloading"}, raising=False)
     monkeypatch.setattr(pipeline, "get_ready", lambda *args, **kwargs: None, raising=False)
 
-    assert pipeline._prepare_main_engine(cfg, engine, broadcasts.append) is engine
+    assert pipeline._prepare_main_engine(cfg, engine, broadcasts.append) is None
     assert broadcasts == []
 
 
@@ -485,10 +486,10 @@ def test_main_prepare_adopts_the_ready_engine_without_a_loading_frame(monkeypatc
     ready = SimpleNamespace(is_loaded=True)
     cfg = SimpleNamespace(stt_provider="whisper", whisper_model="medium", whisper_language="zh")
     monkeypatch.setattr(pipeline, "get_preparation_snapshot", lambda: {"runtime_id": "rt"}, raising=False)
-    monkeypatch.setattr(pipeline, "request_prepare", lambda *args, **kwargs: {"phase": "ready"}, raising=False)
+    monkeypatch.setattr(pipeline, "request_prepare_configured", lambda *args, **kwargs: {"phase": "ready"}, raising=False)
     monkeypatch.setattr(pipeline, "get_ready", lambda *args, **kwargs: ready, raising=False)
 
-    assert pipeline._prepare_main_engine(cfg, engine, broadcasts.append) is ready
+    assert pipeline._prepare_main_engine(cfg, engine, broadcasts.append) is None
     assert [item for item in broadcasts if item.get("loading") is True] == []
 
 
@@ -517,7 +518,10 @@ def test_candidate_whisper_preload_failure_never_reports_microphone_error(monkey
     pipeline._preload_candidate_whisper_async("whisper", "base", "auto")
 
     assert _DeferredThread.started == []
-    assert broadcasts[-1] == {"type": "candidate_asr_status", "loaded": False, "loading": False, "provider": "whisper"}
+    from services.stt import factory
+    assert broadcasts[-1] == factory.legacy_status_payload(
+        "candidate_asr_status", loaded=False, loading=False, provider="whisper"
+    )
     assert "error" not in broadcasts[-1]
     assert warnings[-1][-1] == "candidate model bad"
 
@@ -530,33 +534,38 @@ def test_startup_preloads_candidate_whisper_when_enabled(monkeypatch: pytest.Mon
     cfg.candidate_whisper_model = "tiny"
     cfg.candidate_whisper_language = "zh"
 
-    calls: list[tuple[str, str, str]] = []
+    calls: list[str] = []
 
     monkeypatch.setattr(pipeline, "get_config", lambda: cfg)
     monkeypatch.setattr(pipeline, "broadcast", broadcasts.append)
     monkeypatch.setattr(
         pipeline,
-        "_preload_candidate_whisper_async",
-        lambda provider, model, language: calls.append((provider, model, language)),
+        "request_prepare_configured",
+        lambda consumer: calls.append(consumer) or {"phase": "ready"},
+        raising=False,
     )
 
     pipeline.preload_candidate_asr_if_enabled()
 
-    assert broadcasts == [{"type": "candidate_asr_status", "loaded": False, "loading": True, "provider": "whisper"}]
-    assert calls == [("whisper", "tiny", "zh")]
+    from services.stt import factory
+    assert broadcasts == [factory.legacy_status_payload(
+        "candidate_asr_status", loaded=True, loading=False, provider="whisper"
+    )]
+    assert calls == ["candidate"]
 
 
 def test_startup_candidate_preload_skips_when_disabled(monkeypatch: pytest.MonkeyPatch):
     cfg = _cfg()
     cfg.candidate_asr_enabled = False
     cfg.candidate_stt_provider = "whisper"
-    calls: list[tuple[str, str, str]] = []
+    calls: list[str] = []
 
     monkeypatch.setattr(pipeline, "get_config", lambda: cfg)
     monkeypatch.setattr(
         pipeline,
-        "_preload_candidate_whisper_async",
-        lambda provider, model, language: calls.append((provider, model, language)),
+        "request_prepare_configured",
+        lambda consumer: calls.append(consumer) or {"phase": "queued"},
+        raising=False,
     )
 
     pipeline.preload_candidate_asr_if_enabled()

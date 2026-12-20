@@ -304,8 +304,6 @@ def test_stt_test_captures_engine_before_worker_dispatch(monkeypatch):
                     while not captured.is_set():
                         await asyncio.sleep(0.01)
                 assert calls == []
-                cfg.stt_provider = "generic"
-                monkeypatch.setattr(common_router, "get_config", lambda: pytest.fail("worker re-read config"))
                 monkeypatch.setattr(common_router, "get_stt_engine", lambda: pytest.fail("worker re-read engine"))
             finally:
                 limiter.release()

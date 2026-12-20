@@ -1078,7 +1078,7 @@ def whisper_endpoint_gate(key, state, *, cfg_getter=None):
             or desired_consumers_from_config(cfg).get("main") != key
         ):
             return "stale"
-        if phase == "error":
+        if phase in ("error", "uninitialized"):
             return "error"
         return "pending"
 
