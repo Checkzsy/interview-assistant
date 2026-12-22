@@ -351,18 +351,20 @@ def _format_report(
     models: list[Any],
     out_path: Path,
     variants_ran: tuple[str, ...],
+    effective_preset: str = "default",
 ):
     ts = time.strftime("%Y-%m-%d %H:%M", time.localtime())
     index: dict[tuple[str, str, str], RunResult] = {
         (r.case_id, r.model_name, r.variant): r for r in results
     }
 
+    variant_labels = [f"{v} (style_preset={effective_preset})" for v in variants_ran]
     lines: list[str] = []
-    lines.append(f"# Bench Prompt Report - {ts}")
+    lines.append(f"# Bench Prompt Report - {ts} (style_preset={effective_preset})")
     lines.append("")
     lines.append(f"- 模型: {', '.join(m.name for m in models)}")
     lines.append(f"- Case: {len(cases)} ({_category_counts(cases)})")
-    lines.append(f"- Variants: {', '.join(variants_ran)}")
+    lines.append(f"- Variants: {', '.join(variant_labels)}")
     lines.append(f"- Total requests: {len(results)}")
     err_n = sum(1 for r in results if r.error)
     if err_n:
@@ -386,7 +388,7 @@ def _format_report(
                 r = index.get((c["id"], m.name, variant))
                 if not r:
                     continue
-                header = f"**{variant}** ({r.elapsed_ms} ms"
+                header = f"**{variant} (style_preset={effective_preset})** ({r.elapsed_ms} ms"
                 if r.error:
                     header += ", error)"
                 else:
@@ -406,6 +408,8 @@ def _format_report(
 
 
 def main():
+    from core.config import ANSWER_STYLE_PRESET_VALUES, get_config
+
     parser = argparse.ArgumentParser()
     parser.add_argument("--models", help="逗号分隔模型名, 默认所有启用", default="")
     parser.add_argument("--cases", type=int, default=0, help="只跑前 N 个 case, 0 表示全部")
@@ -416,57 +420,76 @@ def main():
         help="逗号分隔的类别过滤 (complete/guessable/smalltalk/resume_deepdive/followup)",
         default="",
     )
+    parser.add_argument(
+        "--style-preset",
+        choices=ANSWER_STYLE_PRESET_VALUES,
+        default=None,
+        help="仅本次运行在内存中临时覆盖回答风格预设（不写入配置）",
+    )
     args = parser.parse_args()
 
-    _disable_ws_broadcast()
+    cfg = get_config()
+    old_preset = cfg.answer_style_preset
+    effective_preset = old_preset
+    if args.style_preset is not None:
+        cfg.answer_style_preset = args.style_preset
+        effective_preset = args.style_preset
 
-    model_filter = {s.strip() for s in args.models.split(",") if s.strip()} or None
-    models = _load_enabled_models(model_filter)
-    if not models:
-        print("没有可用的启用模型（检查 config.json 的 enabled + api_key）", file=sys.stderr)
-        sys.exit(2)
-
-    cases = list(BENCH_CASES)
-    if args.category:
-        cat_filter = {s.strip() for s in args.category.split(",") if s.strip()}
-        cases = [c for c in cases if c["category"] in cat_filter]
-    if args.cases > 0:
-        cases = cases[: args.cases]
-
-    variants_ran: tuple[str, ...] = ("NEW",) if args.only_new else ("OLD", "NEW")
-    prompts_by_variant: dict[str, Callable[[dict[str, Any]], str]] = {
-        "OLD": _prompt_for_old,
-        "NEW": _prompt_for_new,
-    }
-
-    _set_resume(RESUME_FIXTURE)
-    results: list[RunResult] = []
-    interrupted = False
     try:
-        total = len(models) * len(cases) * len(variants_ran)
-        done = 0
-        for m in models:
-            for variant in variants_ran:
-                for c in cases:
-                    done += 1
-                    print(
-                        f"[{done}/{total}] {m.name} | {variant} | {c['id']} ...",
-                        flush=True,
-                    )
-                    r = _run_one_case(m, c, variant, prompts_by_variant)
-                    results.append(r)
-                    if r.error:
-                        print(f"    ERROR: {r.error}", file=sys.stderr)
-    except KeyboardInterrupt:
-        interrupted = True
-        print("\n[interrupted] writing partial report...", file=sys.stderr)
-    finally:
-        _set_resume(None)
+        _disable_ws_broadcast()
 
-    out_path = Path(args.out)
-    _format_report(results, cases, models, out_path, variants_ran)
-    tag = " (partial, interrupted)" if interrupted else ""
-    print(f"\nReport written: {out_path.resolve()}{tag}")
+        model_filter = {s.strip() for s in args.models.split(",") if s.strip()} or None
+        models = _load_enabled_models(model_filter)
+        if not models:
+            print("没有可用的启用模型（检查 config.json 的 enabled + api_key）", file=sys.stderr)
+            sys.exit(2)
+
+        cases = list(BENCH_CASES)
+        if args.category:
+            cat_filter = {s.strip() for s in args.category.split(",") if s.strip()}
+            cases = [c for c in cases if c["category"] in cat_filter]
+        if args.cases > 0:
+            cases = cases[: args.cases]
+
+        variants_ran: tuple[str, ...] = ("NEW",) if args.only_new else ("OLD", "NEW")
+        prompts_by_variant: dict[str, Callable[[dict[str, Any]], str]] = {
+            "OLD": _prompt_for_old,
+            "NEW": _prompt_for_new,
+        }
+
+        _set_resume(RESUME_FIXTURE)
+        results: list[RunResult] = []
+        interrupted = False
+        try:
+            total = len(models) * len(cases) * len(variants_ran)
+            done = 0
+            for m in models:
+                for variant in variants_ran:
+                    for c in cases:
+                        done += 1
+                        print(
+                            f"[{done}/{total}] {m.name} | {variant} | {c['id']} ...",
+                            flush=True,
+                        )
+                        r = _run_one_case(m, c, variant, prompts_by_variant)
+                        results.append(r)
+                        if r.error:
+                            print(f"    ERROR: {r.error}", file=sys.stderr)
+        except KeyboardInterrupt:
+            interrupted = True
+            print("\n[interrupted] writing partial report...", file=sys.stderr)
+        finally:
+            _set_resume(None)
+
+        out_path = Path(args.out)
+        _format_report(
+            results, cases, models, out_path, variants_ran, effective_preset
+        )
+        tag = " (partial, interrupted)" if interrupted else ""
+        print(f"\nReport written: {out_path.resolve()}{tag}")
+    finally:
+        if args.style_preset is not None:
+            cfg.answer_style_preset = old_preset
 
 
 if __name__ == "__main__":

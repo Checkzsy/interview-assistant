@@ -1,12 +1,18 @@
 """Unit tests for bench_prompt helpers (no LLM API calls)."""
 from __future__ import annotations
 
+import sys
+from types import SimpleNamespace
+
 import pytest
 
+from core import config as core_config
+from scripts import bench_prompt
 from scripts.bench_prompt import (
     BENCH_CASES,
     RESUME_FIXTURE,
     RESUME_KEYWORDS,
+    RunResult,
     has_info_insufficient_phrase,
     has_preamble_phrase,
     first_sentence_is_compliant,
@@ -88,3 +94,142 @@ def test_word_count_cn_counts_chinese_and_english():
     assert word_count_cn("Redis 的 RDB 是快照") >= 5
     assert word_count_cn("") == 0
     assert word_count_cn("纯中文测试") == 5
+
+
+def _setup_isolated_bench_config(monkeypatch, tmp_path, preset):
+    config_path = tmp_path / "config.json"
+    config_path.write_text(
+        '{\n  "answer_style_preset": "' + preset + '"\n}\n',
+        encoding="utf-8",
+    )
+    before = config_path.read_bytes()
+    monkeypatch.setattr(core_config, "CONFIG_FILE", str(config_path))
+    monkeypatch.setattr(core_config, "_config", None)
+
+    def _forbid_persist(*_args, **_kwargs):
+        raise AssertionError("bench_prompt must not persist config")
+
+    monkeypatch.setattr(core_config, "update_config", _forbid_persist)
+    monkeypatch.setattr(core_config, "_save_config", _forbid_persist)
+    cfg = core_config.get_config()
+    assert cfg.answer_style_preset == preset
+    return config_path, before, cfg
+
+
+def _run_bench_main(
+    monkeypatch,
+    tmp_path,
+    extra_args,
+    observed_presets,
+    *,
+    fail_during_run=False,
+):
+    out_path = tmp_path / "bench_report.md"
+    monkeypatch.setattr(bench_prompt, "_disable_ws_broadcast", lambda: None)
+    monkeypatch.setattr(bench_prompt, "_set_resume", lambda _resume: None)
+    monkeypatch.setattr(
+        bench_prompt,
+        "_load_enabled_models",
+        lambda _model_filter: [SimpleNamespace(name="stub-model")],
+    )
+
+    def _run_one_case_stub(model_cfg, case, variant, prompts_by_variant):
+        observed_presets.append(core_config.get_config().answer_style_preset)
+        if fail_during_run:
+            raise RuntimeError("boom")
+        return RunResult(
+            case_id=case["id"],
+            model_name=model_cfg.name,
+            variant=variant,
+            text="stub answer",
+            elapsed_ms=1,
+        )
+
+    monkeypatch.setattr(bench_prompt, "_run_one_case", _run_one_case_stub)
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "bench_prompt",
+            "--only-new",
+            "--cases",
+            "1",
+            "--out",
+            str(out_path),
+            *extra_args,
+        ],
+    )
+    if fail_during_run:
+        with pytest.raises(RuntimeError, match="boom"):
+            bench_prompt.main()
+    else:
+        bench_prompt.main()
+    return out_path
+
+
+def test_bench_style_preset_override_keeps_disk_config_unchanged(monkeypatch, tmp_path):
+    config_path, before, _cfg = _setup_isolated_bench_config(
+        monkeypatch, tmp_path, "concise_conversational"
+    )
+    _run_bench_main(
+        monkeypatch,
+        tmp_path,
+        ["--style-preset", "structured_star"],
+        [],
+    )
+    assert config_path.read_bytes() == before
+
+
+def test_bench_style_preset_override_restores_memory_and_reports_effective(
+    monkeypatch, tmp_path
+):
+    config_path, before, cfg = _setup_isolated_bench_config(
+        monkeypatch, tmp_path, "default"
+    )
+    observed = []
+    out_path = _run_bench_main(
+        monkeypatch,
+        tmp_path,
+        ["--style-preset", "structured_star"],
+        observed,
+    )
+    assert observed == ["structured_star"]
+    assert cfg.answer_style_preset == "default"
+    assert core_config.get_config() is cfg
+    assert config_path.read_bytes() == before
+    report_lines = out_path.read_text(encoding="utf-8").splitlines()
+    assert report_lines[0].endswith("(style_preset=structured_star)")
+    assert "- Variants: NEW (style_preset=structured_star)" in report_lines
+    assert any(
+        line.startswith("**NEW (style_preset=structured_star)** (")
+        for line in report_lines
+    )
+
+
+def test_bench_no_style_preset_flag_preserves_non_default_config(monkeypatch, tmp_path):
+    config_path, before, cfg = _setup_isolated_bench_config(
+        monkeypatch, tmp_path, "technical_deep_dive"
+    )
+    observed = []
+    out_path = _run_bench_main(monkeypatch, tmp_path, [], observed)
+    assert observed == ["technical_deep_dive"]
+    assert cfg.answer_style_preset == "technical_deep_dive"
+    assert config_path.read_bytes() == before
+    assert "style_preset=technical_deep_dive" in out_path.read_text(encoding="utf-8")
+
+
+def test_bench_style_preset_override_restores_after_exception(monkeypatch, tmp_path):
+    config_path, before, cfg = _setup_isolated_bench_config(
+        monkeypatch, tmp_path, "concise_conversational"
+    )
+    observed = []
+    _run_bench_main(
+        monkeypatch,
+        tmp_path,
+        ["--style-preset", "structured_star"],
+        observed,
+        fail_during_run=True,
+    )
+    assert observed == ["structured_star"]
+    assert cfg.answer_style_preset == "concise_conversational"
+    assert config_path.read_bytes() == before

@@ -357,6 +357,39 @@ export interface PredictionReportDetail {
   questions: PredictionQuestion[]
 }
 
+export type PromptMode = 'asr_realtime' | 'manual_text' | 'server_screen_code' | 'written_exam'
+
+export type AnswerStylePreset =
+  | 'default'
+  | 'concise_conversational'
+  | 'structured_star'
+  | 'technical_deep_dive'
+
+export type StyleSuppressionReason =
+  | 'written_exam_override'
+  | 'written_exam'
+  | 'server_screen_code'
+  | 'unsupported_mode'
+  | 'source_auto_screen'
+  | 'source_manual_image'
+  | 'high_churn'
+  | 'default_preset'
+
+export interface PromptPreviewResponse {
+  preview_kind: 'template_for_next_answers'
+  mode: PromptMode
+  requested_mode: PromptMode
+  effective_mode: PromptMode
+  global_written_exam_override: boolean
+  style_preset: AnswerStylePreset
+  effective_style_preset: AnswerStylePreset
+  style_applied: boolean
+  suppression_reasons: StyleSuppressionReason[]
+  prompt: string
+  resume_redacted: boolean
+  kb_redacted: boolean
+}
+
 export const api = {
   predictionGenerate: (jd_text: string) =>
     request<PredictionReportDetail>('/api/prediction/reports', {
@@ -371,6 +404,8 @@ export const api = {
   getConfig: () => request('/api/config'),
   updateConfig: (data: Record<string, any>) =>
     request('/api/config', { method: 'POST', body: JSON.stringify(data) }),
+  getPromptPreview: (mode: PromptMode) =>
+    request<PromptPreviewResponse>(`/api/assist/prompt-preview?mode=${encodeURIComponent(mode)}`),
   modelsLayout: (data: {
     order?: number[]
     enabled?: boolean[]

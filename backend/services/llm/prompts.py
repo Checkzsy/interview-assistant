@@ -1,9 +1,14 @@
 # -*- coding: utf-8 -*-
 """LLM prompt builders and answer post-processing."""
 
+from dataclasses import dataclass
 import re
 from typing import Literal, Optional, Sequence
-from core.config import get_config
+from core.config import (
+    ANSWER_STYLE_PRESET_DEFAULT,
+    ANSWER_STYLE_PRESET_VALUES,
+    get_config,
+)
 from services.kb.types import KBHit
 
 PROMPT_MODE_ASR_REALTIME = "asr_realtime"
@@ -16,6 +21,89 @@ PromptMode = Literal[
     "server_screen_code",
     "written_exam",
 ]
+
+_ANSWER_STYLE_SECTION_HEADER = (
+    "表达风格偏好（仅影响表达方式，不改变事实与任务要求；若与本提示词其余任何规则、"
+    "篇幅/字数范围、输出格式、token/输出上限、首句硬约束、反编造与安全边界、"
+    "项目/经历使用硬规则冲突，一律以原有更严格规则为准）："
+)
+_ANSWER_STYLE_SECTION_TEXTS = {
+    "concise_conversational": (
+        "- 简洁口语：在保留首句结论、关键依据、边界和取舍的前提下，用更短句子、自然口语和常见词，减少铺垫、重复与术语堆砌。\n"
+        "- 本模式既有篇幅/字数要求、section 数量与输出格式必须继续满足，不得为了简短而压缩到低于既有长度下限或省略关键点。"
+    ),
+    "structured_star": (
+        "- 结构化 STAR：仅在题干明确要求个人经历、项目或行为题时，才按 STAR（情境-任务-行动-结果）+ 复盘组织个人经历；普通技术题使用清晰的分点结构组织“结论—依据/机制—取舍/边界”。\n"
+        "- 严格遵守上文“项目/经历使用硬规则”：题干没有明确问“你的项目/你做过/简历里/实习里/上一家公司/你负责”时，不得使用第一人称项目/经历包装或 STAR 叙述；需要例子时用匿名工程例子或假设场景。"
+    ),
+    "technical_deep_dive": (
+        "- 技术深挖：在不超出本模式既有篇幅/字数范围与输出 token 上限的前提下，优先讲清原理机制、关键权衡、边界条件、验证/观测与失败回滚；概念题补充易混点和工程落地，场景/排障题补充定位路径与验证方法。\n"
+        "- 不得以“深入”为由扩写背景、重复内容、编造个人项目经历或线上数据，也不得突破本模式既有长度区间、section 数量、输出格式与 token 上限。"
+    ),
+}
+
+
+@dataclass(frozen=True)
+class AnswerStyleDecision:
+    configured_preset: str
+    effective_preset: str
+    style_applied: bool
+    suppression_reasons: tuple[str, ...]
+
+
+def resolve_answer_style_for_turn(
+    cfg,
+    *,
+    prompt_mode: PromptMode,
+    source: str = "",
+    high_churn_short_answer: bool = False,
+    written_exam: bool = False,
+    global_written_exam_override: bool = False,
+) -> AnswerStyleDecision:
+    raw_preset = getattr(cfg, "answer_style_preset", ANSWER_STYLE_PRESET_DEFAULT)
+    normalized = raw_preset.strip() if isinstance(raw_preset, str) else ""
+    preset = normalized if normalized in ANSWER_STYLE_PRESET_VALUES else ANSWER_STYLE_PRESET_DEFAULT
+
+    reasons: list[str] = []
+    if global_written_exam_override and prompt_mode == PROMPT_MODE_WRITTEN_EXAM:
+        reasons.append("written_exam_override")
+    if (written_exam or prompt_mode == PROMPT_MODE_WRITTEN_EXAM) and not global_written_exam_override:
+        reasons.append("written_exam")
+    if prompt_mode == PROMPT_MODE_SERVER_SCREEN:
+        reasons.append("server_screen_code")
+    if prompt_mode not in (
+        PROMPT_MODE_MANUAL_TEXT,
+        PROMPT_MODE_ASR_REALTIME,
+        PROMPT_MODE_SERVER_SCREEN,
+        PROMPT_MODE_WRITTEN_EXAM,
+    ):
+        reasons.append("unsupported_mode")
+    if source == "auto_screen":
+        reasons.append("source_auto_screen")
+    if source == "manual_image":
+        reasons.append("source_manual_image")
+    if high_churn_short_answer:
+        reasons.append("high_churn")
+    if preset == ANSWER_STYLE_PRESET_DEFAULT:
+        reasons.append("default_preset")
+    suppression_reasons = tuple(dict.fromkeys(reasons))
+    style_applied = preset != ANSWER_STYLE_PRESET_DEFAULT and not suppression_reasons
+    effective_preset = preset if style_applied else ANSWER_STYLE_PRESET_DEFAULT
+    return AnswerStyleDecision(
+        configured_preset=preset,
+        effective_preset=effective_preset,
+        style_applied=style_applied,
+        suppression_reasons=suppression_reasons,
+    )
+
+
+def _answer_style_section(decision: Optional[AnswerStyleDecision]) -> str:
+    if decision is None or not decision.style_applied:
+        return ""
+    body = _ANSWER_STYLE_SECTION_TEXTS.get(decision.effective_preset)
+    if not body:
+        return ""
+    return f"{_ANSWER_STYLE_SECTION_HEADER}\n{body}\n\n"
 
 
 _FIRST_SENTENCE_CONSTRAINT = (
@@ -586,37 +674,68 @@ def build_system_prompt(
     high_churn_short_answer: bool = False,
     kb_hits: Optional[Sequence[KBHit]] = None,
     include_resume: Optional[bool] = None,
+    *,
+    cfg=None,
+    style_decision: Optional[AnswerStyleDecision] = None,
 ) -> str:
-    cfg = get_config()
+    cfg = cfg if cfg is not None else get_config()
     if mode is None:
         mode = PROMPT_MODE_MANUAL_TEXT if manual_input else PROMPT_MODE_ASR_REALTIME
+    requested_mode = mode
+    global_written_exam_enabled = bool(getattr(cfg, "written_exam_mode", False))
+    global_written_exam_override = (
+        global_written_exam_enabled and requested_mode != PROMPT_MODE_WRITTEN_EXAM
+    )
+    mode = (
+        PROMPT_MODE_WRITTEN_EXAM
+        if (requested_mode == PROMPT_MODE_WRITTEN_EXAM or global_written_exam_enabled)
+        else requested_mode
+    )
+    if style_decision is None:
+        style_decision = resolve_answer_style_for_turn(
+            cfg,
+            prompt_mode=mode,
+            source="",
+            high_churn_short_answer=high_churn_short_answer,
+            written_exam=(
+                requested_mode == PROMPT_MODE_WRITTEN_EXAM or global_written_exam_enabled
+            ),
+            global_written_exam_override=global_written_exam_override,
+        )
+    style_section = _answer_style_section(style_decision)
     include_resume_section = False if mode == PROMPT_MODE_WRITTEN_EXAM else (
         bool(include_resume) if include_resume is not None else True
     )
-    resume_section = _resume_reference_section(cfg.resume_text) if include_resume_section else ""
+    resume_section = (
+        _resume_reference_section(getattr(cfg, "resume_text", None))
+        if include_resume_section
+        else ""
+    )
     kb_section = _kb_reference_section(
         kb_hits or [],
         excerpt_chars=int(getattr(cfg, "kb_prompt_excerpt_chars", 300) or 300),
     )
-    lang_lower = cfg.language.lower()
+    language = getattr(cfg, "language", "zh") or "zh"
+    position = getattr(cfg, "position", "") or ""
+    lang_lower = language.lower()
     region = _normalize_screen_region(screen_region or getattr(cfg, "screen_capture_region", "left_half"))
     if mode == PROMPT_MODE_WRITTEN_EXAM:
         prefix = _written_exam_prefix(kb_section)
-        body = _written_exam_prompt_body(cfg.language, lang_lower, region)
+        body = _written_exam_prompt_body(language, lang_lower, region)
     elif mode == PROMPT_MODE_SERVER_SCREEN:
-        prefix = _base_prompt_prefix(cfg.position, cfg.language, resume_section, kb_section)
-        body = _server_screen_prompt_body(cfg.language, lang_lower, region)
+        prefix = _base_prompt_prefix(position, language, resume_section, kb_section)
+        body = _server_screen_prompt_body(language, lang_lower, region)
     elif mode == PROMPT_MODE_MANUAL_TEXT:
-        prefix = _base_prompt_prefix(cfg.position, cfg.language, resume_section, kb_section)
-        body = _manual_text_prompt_body(cfg.language, lang_lower)
+        prefix = _base_prompt_prefix(position, language, resume_section, kb_section)
+        body = _manual_text_prompt_body(language, lang_lower)
     else:
-        prefix = _base_prompt_prefix(cfg.position, cfg.language, resume_section, kb_section)
+        prefix = _base_prompt_prefix(position, language, resume_section, kb_section)
         body = _asr_realtime_prompt_body(
-            cfg.language,
+            language,
             lang_lower,
             high_churn_short_answer=high_churn_short_answer,
         )
-    return prefix + body
+    return prefix + style_section + body
 
 
 REFINE_ACTION_LABELS = {

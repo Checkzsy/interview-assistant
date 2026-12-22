@@ -17,6 +17,16 @@ logger = get_logger(__name__)
 
 DEFAULT_TEMPERATURE = 0.5
 DEFAULT_MAX_TOKENS = 4096
+ANSWER_STYLE_PRESET_DEFAULT = "default"
+ANSWER_STYLE_PRESET_VALUES = (
+    "default",
+    "concise_conversational",
+    "structured_star",
+    "technical_deep_dive",
+)
+AnswerStylePreset = Literal[
+    "default", "concise_conversational", "structured_star", "technical_deep_dive"
+]
 _MODEL_HEALTH_FINGERPRINT_KEY = secrets.token_bytes(32)
 
 
@@ -226,6 +236,8 @@ class AppConfig(BaseModel):
     screen_perception_max_text_chars: int = 4000
     # 多图截图判题：最后一次截图后等待多少秒再提交整批图片
     multi_screen_capture_idle_sec: float = 10.0
+    # 回答表达风格预设：仅影响表达方式，受笔试/截屏/高 churn 等场景抑制
+    answer_style_preset: str = ANSWER_STYLE_PRESET_DEFAULT
     # 笔试模式：截屏后选择题直接输出答案，编程题直接输出代码，不做分析
     written_exam_mode: bool = False
     # 笔试模式下是否开启 think（深度思考），默认关闭以加快响应
@@ -264,6 +276,12 @@ class AppConfig(BaseModel):
     # --- Review (面试复盘) ---
     review_enabled: bool = False
     review_model_index: int = 0
+
+    @field_validator("answer_style_preset", mode="before")
+    @classmethod
+    def _normalize_answer_style_preset(cls, value: Any) -> str:
+        raw = value.strip() if isinstance(value, str) else ""
+        return raw if raw in ANSWER_STYLE_PRESET_VALUES else ANSWER_STYLE_PRESET_DEFAULT
 
     @field_validator("temperature", mode="before")
     @classmethod

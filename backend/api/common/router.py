@@ -13,6 +13,7 @@ from core.config import (
     get_config, update_config, config_update_transaction,
     POSITION_OPTIONS, LANGUAGE_OPTIONS, WHISPER_MODEL_OPTIONS, STT_PROVIDER_OPTIONS,
     SCREEN_CAPTURE_REGION_OPTIONS,
+    ANSWER_STYLE_PRESET_DEFAULT, ANSWER_STYLE_PRESET_VALUES,
     normalize_llm_max_tokens, normalize_llm_temperature,
 )
 from core.env import env_int
@@ -98,6 +99,7 @@ class ConfigUpdate(BaseModel):
     max_tokens: Optional[int] = None
     think_mode: Optional[bool] = None
     think_effort: Optional[str] = None
+    answer_style_preset: Optional[str] = None
     stt_provider: Optional[str] = None
     whisper_model: Optional[str] = None
     whisper_language: Optional[str] = None
@@ -313,6 +315,18 @@ async def api_update_config(body: ConfigUpdate):
     from core.config import ModelConfig
 
     d = body.model_dump(exclude_none=True)
+    if "answer_style_preset" in d:
+        raw_preset = d["answer_style_preset"]
+        stripped = raw_preset.strip() if isinstance(raw_preset, str) else ""
+        if not stripped:
+            d["answer_style_preset"] = ANSWER_STYLE_PRESET_DEFAULT
+        elif stripped in ANSWER_STYLE_PRESET_VALUES:
+            d["answer_style_preset"] = stripped
+        else:
+            raise HTTPException(
+                422,
+                f"answer_style_preset 必须是 {list(ANSWER_STYLE_PRESET_VALUES)} 之一",
+            )
     try:
         if "models" in d:
             raw_models = []

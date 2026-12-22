@@ -18,9 +18,11 @@ from services.llm import (
     PROMPT_MODE_SERVER_SCREEN,
     PROMPT_MODE_WRITTEN_EXAM,
     PromptMode,
+    AnswerStyleDecision,
     build_system_prompt,
     chat_stream_single_model,
     create_answer_stream_sanitizer,
+    resolve_answer_style_for_turn,
     get_token_stats,
     LLMError,
     postprocess_answer_for_mode,
@@ -1000,9 +1002,18 @@ def _process_question_parallel(
         deps.flush_commit(seq, _commit_refine)
         return
 
-    written_exam = bool(getattr(cfg, "written_exam_mode", False))
+    written_exam_enabled = bool(getattr(cfg, "written_exam_mode", False))
     written_exam_think = bool(getattr(cfg, "written_exam_think", False))
-    prompt_mode = prompt_mode_for_task(source, manual_input, written_exam=written_exam)
+    requested_prompt_mode = prompt_mode_for_task(source, manual_input, written_exam=False)
+    global_written_exam_override = (
+        written_exam_enabled and requested_prompt_mode != PROMPT_MODE_WRITTEN_EXAM
+    )
+    prompt_mode: PromptMode = (
+        PROMPT_MODE_WRITTEN_EXAM
+        if (requested_prompt_mode == PROMPT_MODE_WRITTEN_EXAM or written_exam_enabled)
+        else requested_prompt_mode
+    )
+    written_exam = prompt_mode == PROMPT_MODE_WRITTEN_EXAM
     high_churn_short_answer = bool(meta.get("high_churn_short_answer", False))
 
     kb_hits: list = []
@@ -1183,9 +1194,19 @@ def _process_question_parallel(
     with conversation_lock:
         session_ref.close_candidate_answer_window()
 
+    style_decision: AnswerStyleDecision = resolve_answer_style_for_turn(
+        cfg,
+        prompt_mode=prompt_mode,
+        source=source,
+        high_churn_short_answer=high_churn_short_answer,
+        written_exam=written_exam,
+        global_written_exam_override=global_written_exam_override,
+    )
     system_prompt = build_system_prompt(
         manual_input=manual_input,
         mode=prompt_mode,
+        cfg=cfg,
+        style_decision=style_decision,
         screen_region=getattr(cfg, "screen_capture_region", "left_half"),
         high_churn_short_answer=high_churn_short_answer,
         kb_hits=kb_hits or None,

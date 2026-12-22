@@ -1,10 +1,23 @@
-from core.config import model_health_fingerprint, stt_config_fingerprint
+from core.config import (
+    ANSWER_STYLE_PRESET_DEFAULT,
+    ANSWER_STYLE_PRESET_VALUES,
+    model_health_fingerprint,
+    stt_config_fingerprint,
+)
 from services.storage.resume_history import get_filename_for_id
 
 
 def build_config_payload(cfg) -> dict:
     active_model = cfg.get_active_model()
     resume_active_history_id = getattr(cfg, "resume_active_history_id", None)
+    raw_answer_style_preset = str(
+        getattr(cfg, "answer_style_preset", ANSWER_STYLE_PRESET_DEFAULT) or ""
+    ).strip()
+    answer_style_preset = (
+        raw_answer_style_preset
+        if raw_answer_style_preset in ANSWER_STYLE_PRESET_VALUES
+        else ANSWER_STYLE_PRESET_DEFAULT
+    )
     return {
         "stt_config_version": stt_config_fingerprint(cfg),
         "models": [
@@ -101,6 +114,7 @@ def build_config_payload(cfg) -> dict:
         "multi_screen_capture_idle_sec": max(
             1.0, min(60.0, float(getattr(cfg, "multi_screen_capture_idle_sec", 10.0) or 10.0))
         ),
+        "answer_style_preset": answer_style_preset,
         "written_exam_mode": bool(getattr(cfg, "written_exam_mode", False)),
         "written_exam_think": bool(getattr(cfg, "written_exam_think", False)),
         "kb_enabled": bool(getattr(cfg, "kb_enabled", False)),

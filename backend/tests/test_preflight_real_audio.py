@@ -201,6 +201,7 @@ def test_generate_preflight_answer_uses_real_answer_pipeline(monkeypatch: pytest
         calls['model'] = model
         calls['messages'] = messages
         calls['system_prompt'] = system_prompt
+        calls['override_max_tokens'] = kwargs.get('override_max_tokens')
         yield ('think', 'internal reasoning')
         yield ('text', '真实')
         yield ('text', '回答')
@@ -223,6 +224,9 @@ def test_generate_preflight_answer_uses_real_answer_pipeline(monkeypatch: pytest
     assert calls['model'] is model_cfg
     assert calls['messages'] == [{'role': 'user', 'content': '请做一下自我介绍'}]
     assert calls['system_prompt'] == 'system-prompt'
+    assert calls['prompt_kwargs']['cfg'] is cfg
+    assert 'override_max_tokens' in calls
+    assert calls['override_max_tokens'] == 4096
     assert calls['postprocess'] == ('真实回答', sound_test.PROMPT_MODE_MANUAL_TEXT)
 
 

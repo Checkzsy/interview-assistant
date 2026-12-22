@@ -32,6 +32,7 @@ import NetworkQRCode from './NetworkQRCode'
 import UpdateCard from './UpdateCard'
 import QuickPromptsEditor from './QuickPromptsEditor'
 import GlobalShortcutsEditor from './GlobalShortcutsEditor'
+import AnswerStyleSection from './AnswerStyleSection'
 
 function Collapsible({ title, searchTitle, icon, defaultOpen = false, keywords, children }: {
   title: React.ReactNode
@@ -841,6 +842,9 @@ export default function PreferencesTab() {
           点击右上角 📖 图标管理文档/手动检索测试; OCR、Vision 等高阶配置仍在 backend/config.json 中。
         </p>
       </Collapsible>
+
+      {/* ── 3.5 回答风格与提示词模板 ── */}
+      <AnswerStyleSection />
 
       {/* ── 4. 外观与高级 ── */}
       <Collapsible title="外观" icon={<Palette className="w-3.5 h-3.5" />} keywords="主题 配色 字体 theme color scheme font 高级">

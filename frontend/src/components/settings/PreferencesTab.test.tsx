@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import PreferencesTab from './PreferencesTab'
+import { SettingsSearchContext } from './shared'
 import { updateConfigAndRefresh } from '@/lib/configSync'
 import { prepareExamOverlayPrompt } from '@/lib/examOverlay'
 import { useInterviewStore } from '@/stores/configStore'
@@ -14,6 +15,30 @@ vi.mock('@/lib/configSync', () => ({
 vi.mock('@/lib/examOverlay', () => ({
   prepareExamOverlayPrompt: vi.fn(),
 }))
+
+vi.mock('@/lib/api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/api')>()
+  return {
+    ...actual,
+    api: {
+      ...actual.api,
+      getPromptPreview: vi.fn().mockResolvedValue({
+        preview_kind: 'template_for_next_answers',
+        mode: 'manual_text',
+        requested_mode: 'manual_text',
+        effective_mode: 'manual_text',
+        global_written_exam_override: false,
+        style_preset: 'default',
+        effective_style_preset: 'default',
+        style_applied: false,
+        suppression_reasons: ['default_preset'],
+        prompt: 'PREVIEW',
+        resume_redacted: false,
+        kb_redacted: false,
+      }),
+    },
+  }
+})
 
 describe('PreferencesTab', () => {
   afterEach(() => {
@@ -345,5 +370,66 @@ describe('PreferencesTab', () => {
       expect(toggle.className).not.toContain('h-4.5')
       expect(toggle.className).toContain('bg-accent-green')
     }
+  })
+
+  it('finds the answer style section through settings search for 提示词 and 风格', () => {
+    const { unmount } = render(
+      <SettingsSearchContext.Provider value="提示词">
+        <PreferencesTab />
+      </SettingsSearchContext.Provider>,
+    )
+    expect(screen.getByText('回答风格与提示词模板')).toBeInTheDocument()
+    unmount()
+
+    render(
+      <SettingsSearchContext.Provider value="风格">
+        <PreferencesTab />
+      </SettingsSearchContext.Provider>,
+    )
+    expect(screen.getByText('回答风格与提示词模板')).toBeInTheDocument()
+    expect(screen.getByText('提示词模板预览')).toBeInTheDocument()
+  })
+
+  it('saves the structured STAR answer style preset immediately', async () => {
+    render(<PreferencesTab />)
+
+    fireEvent.click(screen.getByRole('button', { name: '结构化 STAR' }))
+
+    await waitFor(() => {
+      expect(updateConfigAndRefresh).toHaveBeenCalledWith({ answer_style_preset: 'structured_star' })
+    })
+  })
+
+  it('resets the answer style to default and only toasts on a successful save', async () => {
+    useInterviewStore.setState({
+      config: {
+        ...useInterviewStore.getState().config,
+        answer_style_preset: 'structured_star',
+      } as any,
+      toastMessage: null,
+    })
+    render(<PreferencesTab />)
+    const resetButton = screen.getByRole('button', { name: '恢复默认回答风格' })
+    expect(resetButton).toBeEnabled()
+
+    vi.mocked(updateConfigAndRefresh).mockRejectedValueOnce(new Error('save failed'))
+    fireEvent.click(resetButton)
+    await act(async () => {
+      await Promise.resolve()
+      await Promise.resolve()
+    })
+    expect(updateConfigAndRefresh).toHaveBeenCalledWith({ answer_style_preset: 'default' })
+    expect(useInterviewStore.getState().toastMessage).toBeNull()
+
+    fireEvent.click(resetButton)
+    await waitFor(() => {
+      expect(useInterviewStore.getState().toastMessage).toBe('已恢复默认回答风格')
+    })
+    expect(updateConfigAndRefresh).toHaveBeenCalledTimes(2)
+  })
+
+  it('disables the answer style reset button while the default preset is active', () => {
+    render(<PreferencesTab />)
+    expect(screen.getByRole('button', { name: '恢复默认回答风格' })).toBeDisabled()
   })
 })

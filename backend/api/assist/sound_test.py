@@ -21,12 +21,15 @@ from core.logger import get_logger
 from services.audio import AudioCapture, play_audio_file
 from services.llm import (
     PROMPT_MODE_MANUAL_TEXT,
+    PROMPT_MODE_WRITTEN_EXAM,
     build_system_prompt,
     chat_stream_single_model,
     create_answer_stream_sanitizer,
     postprocess_answer_for_mode,
+    resolve_answer_style_for_turn,
 )
 from services.stt import transcribe_with_fallback
+from .answer_worker import _max_tokens_for_prompt
 from .scheduler import model_eligible
 
 PREFLIGHT_SCENARIOS = [
@@ -510,10 +513,21 @@ def select_preflight_model(cfg):
 def generate_preflight_answer(
     cfg, model_cfg, question: str, abort_check: Optional[Callable[[], bool]] = None,
 ) -> dict:
-    prompt_mode = PROMPT_MODE_MANUAL_TEXT
+    written_exam_enabled = bool(getattr(cfg, "written_exam_mode", False))
+    prompt_mode = (
+        PROMPT_MODE_WRITTEN_EXAM if written_exam_enabled else PROMPT_MODE_MANUAL_TEXT
+    )
+    style_decision = resolve_answer_style_for_turn(
+        cfg,
+        prompt_mode=prompt_mode,
+        written_exam=prompt_mode == PROMPT_MODE_WRITTEN_EXAM,
+        global_written_exam_override=written_exam_enabled,
+    )
     system_prompt = build_system_prompt(
         manual_input=True,
         mode=prompt_mode,
+        cfg=cfg,
+        style_decision=style_decision,
         screen_region=getattr(cfg, "screen_capture_region", "left_half"),
     )
     sanitizer = create_answer_stream_sanitizer(prompt_mode)
@@ -525,6 +539,7 @@ def generate_preflight_answer(
         [{"role": "user", "content": question}],
         system_prompt=system_prompt,
         abort_check=abort_check,
+        override_max_tokens=_max_tokens_for_prompt(prompt_mode, cfg),
     ):
         if abort_check is not None and abort_check():
             break

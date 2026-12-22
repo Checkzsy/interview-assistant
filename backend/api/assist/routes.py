@@ -1,5 +1,6 @@
 """Interview assist HTTP routes."""
 
+import copy
 from typing import Literal, Optional
 
 from fastapi import APIRouter, HTTPException
@@ -10,6 +11,13 @@ from core.config import get_config
 from core.logger import get_logger
 from core.session import conversation_lock, get_session, snapshot_session
 from services.audio import AudioBusyError
+from services.llm.prompts import (
+    PROMPT_MODE_MANUAL_TEXT,
+    PROMPT_MODE_WRITTEN_EXAM,
+    PromptMode,
+    build_system_prompt,
+    resolve_answer_style_for_turn,
+)
 from .pipeline import (
     cancel_answer_work,
     has_active_answer_work,
@@ -27,6 +35,68 @@ from .pipeline import (
 
 router = APIRouter()
 _rlog = get_logger("assist.routes")
+
+_PREVIEW_RESUME_PLACEHOLDER = (
+    "[简历内容已脱敏：此处仅保留结构占位，实际答题按题目需要注入简历]"
+)
+
+
+@router.get("/assist/prompt-preview")
+async def api_prompt_preview(mode: PromptMode = PROMPT_MODE_MANUAL_TEXT):
+    cfg = get_config()
+    preview_cfg = copy.deepcopy(cfg)
+    requested_mode = mode
+    global_written_exam_enabled = bool(getattr(cfg, "written_exam_mode", False))
+    global_written_exam_override = (
+        global_written_exam_enabled and requested_mode != PROMPT_MODE_WRITTEN_EXAM
+    )
+    effective_mode = (
+        PROMPT_MODE_WRITTEN_EXAM
+        if (requested_mode == PROMPT_MODE_WRITTEN_EXAM or global_written_exam_enabled)
+        else requested_mode
+    )
+    style_decision = resolve_answer_style_for_turn(
+        cfg,
+        prompt_mode=effective_mode,
+        source="",
+        high_churn_short_answer=False,
+        written_exam=(effective_mode == PROMPT_MODE_WRITTEN_EXAM),
+        global_written_exam_override=global_written_exam_override,
+    )
+    raw_resume = getattr(cfg, "resume_text", "") or ""
+    resume_redacted = (
+        effective_mode != PROMPT_MODE_WRITTEN_EXAM and bool(raw_resume.strip())
+    )
+    if resume_redacted:
+        preview_cfg.resume_text = _PREVIEW_RESUME_PLACEHOLDER
+    else:
+        preview_cfg.resume_text = ""
+    prompt = build_system_prompt(
+        manual_input=requested_mode == PROMPT_MODE_MANUAL_TEXT,
+        mode=effective_mode,
+        screen_region=getattr(cfg, "screen_capture_region", "left_half"),
+        kb_hits=None,
+        include_resume=True if resume_redacted else False,
+        cfg=preview_cfg,
+        style_decision=style_decision,
+    )
+    kb_redacted = bool(getattr(cfg, "kb_enabled", False)) and effective_mode in set(
+        getattr(cfg, "kb_trigger_modes", []) or []
+    )
+    return {
+        "preview_kind": "template_for_next_answers",
+        "mode": requested_mode,
+        "requested_mode": requested_mode,
+        "effective_mode": effective_mode,
+        "global_written_exam_override": global_written_exam_override,
+        "style_preset": style_decision.configured_preset,
+        "effective_style_preset": style_decision.effective_preset,
+        "style_applied": style_decision.style_applied,
+        "suppression_reasons": list(style_decision.suppression_reasons),
+        "prompt": prompt,
+        "resume_redacted": resume_redacted,
+        "kb_redacted": kb_redacted,
+    }
 
 
 class ManualQuestion(BaseModel):

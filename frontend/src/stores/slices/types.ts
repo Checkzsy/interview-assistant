@@ -1,3 +1,5 @@
+import type { AnswerStylePreset } from '@/lib/api'
+
 export type ToastLevel = 'info' | 'success' | 'warn' | 'error'
 
 export interface ToastItem {
@@ -108,6 +110,8 @@ export interface AppConfig {
   written_exam_mode?: boolean
   /** 笔试模式下是否开启深度思考 */
   written_exam_think?: boolean
+  /** 回答风格预设（default | concise_conversational | structured_star | technical_deep_dive） */
+  answer_style_preset?: AnswerStylePreset
   // --- Knowledge Base ---
   /** KB 总开关; 关闭后 pipeline 不查 KB,但 Drawer 里的手动测试仍可用 (force=True) */
   kb_enabled?: boolean
