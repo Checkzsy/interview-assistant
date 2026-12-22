@@ -63,6 +63,9 @@ export default function AnswerStyleSection() {
     try {
       const res = await api.getPromptPreview(mode)
       if (requestSeqRef.current !== seq) return
+      if (!res || typeof res.prompt !== 'string' || !Array.isArray(res.suppression_reasons)) {
+        throw new Error('提示词预览响应格式无效')
+      }
       setPreview(res)
     } catch (err) {
       if (requestSeqRef.current !== seq) return

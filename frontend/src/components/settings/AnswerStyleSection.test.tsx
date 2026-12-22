@@ -131,6 +131,15 @@ describe('AnswerStyleSection', () => {
     expect(getPromptPreviewMock).toHaveBeenCalledTimes(2)
   })
 
+  it('shows an error instead of crashing on a malformed preview response', async () => {
+    getPromptPreviewMock.mockResolvedValueOnce({})
+
+    render(<AnswerStyleSection />)
+
+    expect(await screen.findByText(/预览加载失败/)).toBeInTheDocument()
+    expect(screen.getByRole('alert')).toHaveTextContent('提示词预览响应格式无效')
+  })
+
   it('shows redaction hints for resume and knowledge base placeholders', async () => {
     getPromptPreviewMock.mockResolvedValue(
       makePreview({ resume_redacted: true, kb_redacted: true, prompt: 'REDACTED PROMPT' }),

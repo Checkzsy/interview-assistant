@@ -726,6 +726,22 @@ export const SAMPLE_REVIEW_SESSION_DETAILS = Object.fromEntries(
  */
 export function resolveApiPayload(pathname, method) {
   if (pathname === '/api/config') return SAMPLE_CONFIG
+  if (pathname === '/api/assist/prompt-preview') {
+    return {
+      preview_kind: 'template_for_next_answers',
+      mode: 'manual_text',
+      requested_mode: 'manual_text',
+      effective_mode: 'manual_text',
+      global_written_exam_override: false,
+      style_preset: 'default',
+      effective_style_preset: 'default',
+      style_applied: false,
+      suppression_reasons: ['default_preset'],
+      prompt: 'Mock prompt preview',
+      resume_redacted: false,
+      kb_redacted: false,
+    }
+  }
   if (pathname === '/api/options') return SAMPLE_OPTIONS
   if (pathname === '/api/devices') return SAMPLE_DEVICES
   if (pathname === '/api/network-info') return { ip: '127.0.0.1', port: 18999 }
