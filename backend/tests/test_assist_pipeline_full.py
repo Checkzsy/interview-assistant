@@ -1022,3 +1022,173 @@ def test_partial_transcription_clears_and_broadcasts_for_current_group(monkeypat
 
     assert pipeline.get_partial_transcription() == ""
     assert events == [{"type": "transcription_partial", "text": ""}]
+
+
+def test_start_nonblocking_rolls_back_capture_when_worker_start_fails(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    broadcasts: list[dict] = []
+
+    class _Audio:
+        SAMPLE_RATE = 16000
+
+        def __init__(self):
+            self.start_calls = []
+            self.stop_calls = []
+
+        def start(self, device_id, owner=None, **kwargs):
+            self.start_calls.append((device_id, owner, kwargs))
+
+        def stop(self, owner=None, **kwargs):
+            self.stop_calls.append((owner, kwargs))
+
+    class _FailingThread(_DeferredThread):
+        def start(self):
+            raise RuntimeError("thread start failed")
+
+    cfg = _cfg()
+    cfg.candidate_asr_enabled = True
+    main_audio = _Audio()
+    candidate_audio = _Audio()
+    session = get_session()
+
+    monkeypatch.setattr(pipeline, "get_config", lambda: cfg)
+    monkeypatch.setattr(pipeline, "audio_capture", main_audio)
+    monkeypatch.setattr(pipeline, "_candidate_audio_capture", candidate_audio)
+    monkeypatch.setattr(pipeline, "_device_is_loopback", lambda _device_id: True)
+    monkeypatch.setattr(pipeline, "broadcast", broadcasts.append)
+    monkeypatch.setattr(pipeline, "stop_interview_loop", lambda: None)
+    monkeypatch.setattr(pipeline.threading, "Thread", _FailingThread)
+
+    with pytest.raises(RuntimeError, match="thread start failed"):
+        pipeline.start_nonblocking(10, 11)
+
+    assert main_audio.start_calls == [(10, "assist", {})]
+    assert main_audio.stop_calls == [("assist", {"clear_queue": False})]
+    assert candidate_audio.start_calls == []
+    assert session.is_recording is False
+    assert session.is_paused is False
+    assert session.last_device_id == -1
+    assert session.last_candidate_mic_device_id == -1
+    assert pipeline._recording_group is None
+    assert pipeline._interview_thread is None
+    assert pipeline._candidate_thread is None
+    assert any(
+        event.get("type") == "recording" and event.get("value") is False
+        for event in broadcasts
+    )
+
+
+def test_start_nonblocking_candidate_thread_failure_degrades_without_stopping_main(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    broadcasts: list[dict] = []
+
+    class _Audio:
+        SAMPLE_RATE = 16000
+
+        def __init__(self):
+            self.start_calls = []
+            self.stop_calls = []
+
+        def start(self, device_id, owner=None, **kwargs):
+            self.start_calls.append((device_id, owner, kwargs))
+
+        def stop(self, owner=None, **kwargs):
+            self.stop_calls.append((owner, kwargs))
+
+    class _FailCandidateThread(_DeferredThread):
+        def start(self):
+            if self.target is pipeline._candidate_worker:
+                raise RuntimeError("candidate thread start failed")
+            super().start()
+
+    cfg = _cfg()
+    cfg.candidate_asr_enabled = True
+    main_audio = _Audio()
+    candidate_audio = _Audio()
+    session = get_session()
+
+    monkeypatch.setattr(pipeline, "get_config", lambda: cfg)
+    monkeypatch.setattr(pipeline, "audio_capture", main_audio)
+    monkeypatch.setattr(pipeline, "_candidate_audio_capture", candidate_audio)
+    monkeypatch.setattr(pipeline, "_device_is_loopback", lambda _device_id: True)
+    monkeypatch.setattr(pipeline, "broadcast", broadcasts.append)
+    monkeypatch.setattr(pipeline, "stop_interview_loop", lambda: None)
+    monkeypatch.setattr(pipeline.threading, "Thread", _FailCandidateThread)
+    monkeypatch.setattr(
+        pipeline.review_integration,
+        "on_assist_start",
+        lambda **kwargs: None,
+    )
+
+    pipeline.start_nonblocking(10, 11)
+
+    assert session.is_recording is True
+    assert session.last_device_id == 10
+    assert session.last_candidate_mic_device_id == -1
+    assert main_audio.stop_calls == []
+    assert candidate_audio.start_calls == [(11, "assist-candidate", {"mic_compatibility_mode": True})]
+    assert candidate_audio.stop_calls == [("assist-candidate", {"clear_queue": True})]
+    assert pipeline._candidate_thread is None
+    assert any(
+        event.get("type") == "candidate_asr_status"
+        and event.get("reason") == "mic_unavailable"
+        and event.get("safe_degraded") is True
+        for event in broadcasts
+    )
+
+
+def test_candidate_finalize_stale_token_does_not_clear_newer_qa(monkeypatch):
+    session = get_session()
+    session.clear()
+    group = pipeline._RecordingGroup()
+    pipeline._recording_group = group
+    group.accept_results = True
+    session.mark_candidate_asr_busy("qa-old")
+
+    class _Capture:
+        def __init__(self):
+            self.calls = 0
+
+        def drain_audio_chunks(self, timeout=0.1, max_chunks=6):
+            self.calls += 1
+            if self.calls == 1:
+                return [[0.0]]
+            group.stop_event.set()
+            return []
+
+    class _Vad:
+        def __init__(self, **_kwargs):
+            pass
+
+        def feed(self, _chunk):
+            return [0.0] * 8000
+
+        def flush(self):
+            return None
+
+        has_pending_audio = False
+
+    cfg = _cfg()
+    cfg.candidate_asr_enabled = True
+    cfg.position = "auto"
+    cfg.language = "zh"
+    monkeypatch.setattr(pipeline, "get_config", lambda: cfg)
+    group.candidate_capture = _Capture()
+    monkeypatch.setattr(pipeline, "VADBuffer", _Vad)
+    monkeypatch.setattr(pipeline, "_candidate_local_ready", lambda *_a: True)
+    monkeypatch.setattr(pipeline, "_preload_candidate_whisper_async", lambda *_a, **_k: None)
+    monkeypatch.setattr(pipeline, "_submit_candidate_knowledge_update", lambda *_a, **_k: None)
+    monkeypatch.setattr(pipeline, "broadcast", lambda *_a, **_k: None)
+
+    def fake_transcribe(*_args, **_kwargs):
+        session.mark_candidate_asr_busy("qa-new")
+        return "candidate answer long enough"
+
+    monkeypatch.setattr(pipeline, "transcribe_with_fallback", fake_transcribe)
+
+    pipeline._run_candidate_worker(group)
+
+    assert session.candidate_asr_busy is True
+    assert session.candidate_asr_active_qa_id == "qa-new"

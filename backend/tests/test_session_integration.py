@@ -198,3 +198,36 @@ def test_websocket_init_uses_session_snapshot(monkeypatch: pytest.MonkeyPatch):
     assert sent[0]['candidate_transcriptions'] == ['候选人真实回答']
     assert sent[0]['candidate_answer_segments'][0]['segment_id'] == 'cand-1'
     assert sent[0]['qa_pairs'][0]['source'] == 'manual_text'
+
+
+def test_candidate_asr_idle_rejects_stale_token_and_qa():
+    session = session_mod.reset_session()
+    first_token = session.mark_candidate_asr_busy("qa-1")
+    second_token = session.mark_candidate_asr_busy("qa-2")
+
+    assert first_token != second_token
+    assert session.mark_candidate_asr_idle(expected_token=first_token, expected_qa_id="qa-1") is False
+    assert session.candidate_asr_busy is True
+    assert session.candidate_asr_active_qa_id == "qa-2"
+
+    assert session.mark_candidate_asr_idle(expected_token=second_token, expected_qa_id="qa-1") is False
+    assert session.candidate_asr_busy is True
+    assert session.candidate_asr_active_qa_id == "qa-2"
+
+    assert session.mark_candidate_asr_idle(expected_token=second_token, expected_qa_id="qa-2") is True
+    assert session.candidate_asr_busy is False
+    assert session.candidate_asr_active_qa_id == ""
+
+
+def test_candidate_asr_clear_resets_token_state():
+    session = session_mod.reset_session()
+    token = session.mark_candidate_asr_busy("qa-1")
+    session.clear()
+
+    assert session.candidate_asr_busy is False
+    assert session.candidate_asr_active_qa_id == ""
+    assert session.candidate_asr_token == 0
+    assert session.mark_candidate_asr_idle(expected_token=token, expected_qa_id="qa-1") is False
+    assert session.mark_candidate_asr_idle() is True
+    new_token = session.mark_candidate_asr_busy("qa-2")
+    assert new_token == 1

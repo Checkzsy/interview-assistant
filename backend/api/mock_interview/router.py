@@ -69,7 +69,8 @@ async def _kb_context_for_question(session: dict) -> list[dict]:
 @router.post("/mock-interview/sessions")
 async def create_session(req: CreateSessionRequest):
     try:
-        return mock_interview.create_session(
+        return await run_in_threadpool(
+            mock_interview.create_session,
             company=req.company,
             role=req.role,
             language=req.language,
@@ -83,12 +84,12 @@ async def create_session(req: CreateSessionRequest):
 
 @router.get("/mock-interview/sessions")
 async def list_sessions(page: int = 1, page_size: int = 20):
-    return mock_interview.list_sessions(page=page, page_size=page_size)
+    return await run_in_threadpool(mock_interview.list_sessions, page=page, page_size=page_size)
 
 
 @router.get("/mock-interview/sessions/{session_id}")
 async def get_session(session_id: int):
-    detail = mock_interview.get_session_detail(session_id)
+    detail = await run_in_threadpool(mock_interview.get_session_detail, session_id)
     if not detail:
         raise HTTPException(status_code=404, detail="模拟面试会话不存在")
     return detail
@@ -96,7 +97,7 @@ async def get_session(session_id: int):
 
 @router.post("/mock-interview/sessions/{session_id}/questions")
 async def generate_question(session_id: int):
-    detail = mock_interview.get_session_detail(session_id)
+    detail = await run_in_threadpool(mock_interview.get_session_detail, session_id)
     if not detail:
         raise HTTPException(status_code=404, detail="模拟面试会话不存在")
     if detail["status"] == "completed":
@@ -106,39 +107,38 @@ async def generate_question(session_id: int):
 
     kb_context = await _kb_context_for_question(detail)
 
+    llm_kwargs = {
+        "session": detail,
+        "previous_questions": detail["questions"],
+        "chat_json": mock_interview_llm.default_chat_json,
+    }
+    if kb_context:
+        llm_kwargs["kb_context"] = kb_context
     try:
-        if kb_context:
-            draft = mock_interview_llm.generate_question(
-                session=detail,
-                previous_questions=detail["questions"],
-                chat_json=mock_interview_llm.default_chat_json,
-                kb_context=kb_context,
-            )
-        else:
-            draft = mock_interview_llm.generate_question(
-                session=detail,
-                previous_questions=detail["questions"],
-                chat_json=mock_interview_llm.default_chat_json,
-            )
+        draft = await run_in_threadpool(mock_interview_llm.generate_question, **llm_kwargs)
     except Exception as exc:
         raise _llm_http_error(exc) from exc
 
     try:
-        return mock_interview.add_question(
+        return await run_in_threadpool(
+            mock_interview.add_next_question,
             session_id=session_id,
-            seq=detail["question_count"] + 1,
             question_text=draft["question_text"],
             question_type=draft["question_type"],
             skill_tags=draft["skill_tags"],
         )
     except ValueError as exc:
-        raise HTTPException(status_code=404, detail="模拟面试会话不存在") from exc
+        message = str(exc)
+        if message == "Mock interview session not found":
+            raise HTTPException(status_code=404, detail="模拟面试会话不存在") from exc
+        raise HTTPException(status_code=409, detail=message) from exc
 
 
 @router.post("/mock-interview/questions/{question_id}/answer")
 async def submit_answer(question_id: int, req: SubmitAnswerRequest):
     try:
-        return mock_interview.submit_answer(
+        return await run_in_threadpool(
+            mock_interview.submit_answer,
             question_id=question_id,
             answer_text=req.answer_text,
             duration_ms=req.duration_ms,
@@ -160,7 +160,7 @@ async def submit_audio_answer(
     raw = await file.read()
     cfg = get_config()
     try:
-        audio, sample_rate = mock_interview_audio.decode_wav_to_float32(raw)
+        audio, sample_rate = await run_in_threadpool(mock_interview_audio.decode_wav_to_float32, raw)
         answer_text = await run_in_threadpool(
             mock_interview_audio.transcribe_answer,
             audio,
@@ -174,7 +174,8 @@ async def submit_audio_answer(
         raise _audio_answer_error(exc) from exc
 
     try:
-        return mock_interview.submit_answer(
+        return await run_in_threadpool(
+            mock_interview.submit_answer,
             question_id=question_id,
             answer_text=answer_text,
             duration_ms=duration_ms,
@@ -188,14 +189,15 @@ async def submit_audio_answer(
 
 @router.post("/mock-interview/questions/{question_id}/feedback")
 async def generate_feedback(question_id: int):
-    question = mock_interview.get_question(question_id)
+    question = await run_in_threadpool(mock_interview.get_question, question_id)
     if not question:
         raise HTTPException(status_code=404, detail="模拟面试题目不存在")
     if question["status"] != "answered":
         raise HTTPException(status_code=409, detail="题目未回答或已点评")
 
     try:
-        feedback = mock_interview_llm.generate_feedback(
+        feedback = await run_in_threadpool(
+            mock_interview_llm.generate_feedback,
             question=question,
             chat_json=mock_interview_llm.default_chat_json,
         )
@@ -203,7 +205,9 @@ async def generate_feedback(question_id: int):
         raise _llm_http_error(exc) from exc
 
     try:
-        return mock_interview.save_feedback(question_id=question_id, **feedback)
+        return await run_in_threadpool(
+            mock_interview.save_feedback, question_id=question_id, **feedback
+        )
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
@@ -211,11 +215,11 @@ async def generate_feedback(question_id: int):
 @router.post("/mock-interview/sessions/{session_id}/questions/{question_id}/reference-answer")
 async def reference_answer(session_id: int, question_id: int):
     """生成一道模拟面试题的示范回答（Markdown 文本）。"""
-    question = mock_interview.get_question(question_id)
+    question = await run_in_threadpool(mock_interview.get_question, question_id)
     if not question or int(question["session_id"]) != session_id:
         raise HTTPException(status_code=404, detail="模拟面试题目不存在")
 
-    session = mock_interview.get_session(session_id)
+    session = await run_in_threadpool(mock_interview.get_session, session_id)
     try:
         skill_tags = question.get("skill_tags") or []
         answer_markdown = await run_in_threadpool(
@@ -232,14 +236,15 @@ async def reference_answer(session_id: int, question_id: int):
 
 @router.post("/mock-interview/sessions/{session_id}/report")
 async def generate_session_report_endpoint(session_id: int):
-    detail = mock_interview.get_session_detail(session_id)
+    detail = await run_in_threadpool(mock_interview.get_session_detail, session_id)
     if not detail:
         raise HTTPException(status_code=404, detail="模拟面试会话不存在")
     if detail["status"] != "completed":
         raise HTTPException(status_code=409, detail="会话未完成，不能生成整场报告")
 
     try:
-        report = mock_interview_llm.generate_session_report(
+        report = await run_in_threadpool(
+            mock_interview_llm.generate_session_report,
             session=detail,
             chat_json=mock_interview_llm.default_chat_json,
         )
@@ -247,7 +252,9 @@ async def generate_session_report_endpoint(session_id: int):
         raise _llm_http_error(exc) from exc
 
     try:
-        return mock_interview.save_session_report(session_id=session_id, **report)
+        return await run_in_threadpool(
+            mock_interview.save_session_report, session_id=session_id, **report
+        )
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
@@ -258,7 +265,7 @@ async def export_session_report(session_id: int):
 
     报告未生成时返回 409；不存在会话返回 404。
     """
-    detail = mock_interview.get_session_detail(session_id)
+    detail = await run_in_threadpool(mock_interview.get_session_detail, session_id)
     if not detail:
         raise HTTPException(status_code=404, detail="模拟面试会话不存在")
     if not (detail.get("report_markdown") or "").strip():
@@ -297,10 +304,10 @@ async def export_session_report(session_id: int):
 
 @router.post("/mock-interview/sessions/{session_id}/practice")
 async def create_practice_session(session_id: int):
-    if not mock_interview.get_session_detail(session_id):
+    if not await run_in_threadpool(mock_interview.get_session_detail, session_id):
         raise HTTPException(status_code=404, detail="模拟面试会话不存在")
     try:
-        return mock_interview.create_practice_session(parent_session_id=session_id)
+        return await run_in_threadpool(mock_interview.create_practice_session, parent_session_id=session_id)
     except ValueError as exc:
         message = str(exc)
         if "not found" in message:
@@ -309,10 +316,10 @@ async def create_practice_session(session_id: int):
 
 @router.post("/mock-interview/sessions/{session_id}/finish")
 async def finish_session(session_id: int):
-    detail = mock_interview.get_session_detail(session_id)
+    detail = await run_in_threadpool(mock_interview.get_session_detail, session_id)
     if not detail:
         raise HTTPException(status_code=404, detail="模拟面试会话不存在")
-    if not mock_interview.finish_session(session_id):
+    if not await run_in_threadpool(mock_interview.finish_session, session_id):
         raise HTTPException(status_code=409, detail="会话未完成：仍有题目未回答或未点评")
     return {"ok": True, "status": "completed"}
 
@@ -320,6 +327,6 @@ async def finish_session(session_id: int):
 @router.delete("/mock-interview/sessions/{session_id}")
 async def delete_session(session_id: int):
     """删除会话及其所有题目"""
-    if not mock_interview.delete_session(session_id):
+    if not await run_in_threadpool(mock_interview.delete_session, session_id):
         raise HTTPException(status_code=404, detail="会话不存在")
     return {"ok": True}

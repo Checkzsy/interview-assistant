@@ -8,6 +8,12 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const {
+  createStartupReveal,
+  STARTUP_REVEAL_TIMEOUT_MS,
+  WINDOWS_REVEAL_DELAY_MS,
+  MAIN_WINDOW_UNAVAILABLE_REASON,
+} = require('./startupWindow');
 
 const MAIN_SOURCE = fs.readFileSync(path.join(__dirname, 'main.js'), 'utf8');
 const BOOTSTRAP_SOURCE = fs.readFileSync(path.join(__dirname, 'bootstrap.js'), 'utf8');
@@ -110,6 +116,242 @@ test('port, spawn and readiness failures all route through failStartup', () => {
   assert.match(whenReady, /failStartup\(err\?\.message \|\| String\(err\)\)/, '启动异常统一走失败路径');
 });
 
+test('startup shows a lightweight window before port probing and backend spawn', () => {
+  const whenReady = extractBracedBody(MAIN_SOURCE, 'app.whenReady().then(async () => {');
+  const splashIndex = whenReady.indexOf('createStartupWindow()');
+  const portIndex = whenReady.indexOf('resolveServerPort(');
+  const backendIndex = whenReady.indexOf('startPythonBackend()');
+
+  assert.ok(splashIndex !== -1, '启动必须先创建轻量占位窗口');
+  assert.ok(portIndex > splashIndex, '占位窗口必须早于端口探测');
+  assert.ok(backendIndex > splashIndex, '占位窗口必须早于后端启动');
+  assert.match(MAIN_SOURCE, /function createStartupWindow\(/, '必须存在占位窗口创建函数');
+  assert.match(MAIN_SOURCE, /data:text\/html;charset=utf-8/, '占位窗口不得依赖未打包的外部资源');
+});
+
+test('startup window closes on main-window readiness and startup failure', () => {
+  const readyToShow = extractBracedBody(MAIN_SOURCE, "mainWindow.once('ready-to-show', () => {");
+  const failure = extractBracedBody(MAIN_SOURCE, 'function failStartup(reason)');
+
+  assert.match(readyToShow, /startupReveal\.onReadyToShow\(\)/, '主窗首帧就绪后必须进入兜底状态机');
+  assert.match(failure, /startupReveal\.cancel\(\)/, '启动失败必须取消启动兜底定时器');
+  assert.match(failure, /closeStartupWindow\(\)/, '启动失败必须关闭占位窗口');
+  assert.match(failure, /startupInProgress = false/, '启动失败必须复位启动状态');
+  assert.match(MAIN_SOURCE, /backend\.waitForReady\(\)/, '必须继续复用后端就绪超时链路');
+});
+
+function createRevealHarness({ isWindows = true } = {}) {
+  const timers = new Map();
+  const events = [];
+  const state = {
+    startupInProgress: false,
+    failureReason: null,
+    splashCloses: 0,
+    gateOpens: 0,
+    revealed: 0,
+    mainWindow: { isDestroyed: () => false },
+    quitting: false,
+  };
+  let nextTimerId = 1;
+  const controller = createStartupReveal({
+    timeoutMs: STARTUP_REVEAL_TIMEOUT_MS,
+    windowsRevealDelayMs: WINDOWS_REVEAL_DELAY_MS,
+    isWindows: () => isWindows,
+    isQuitting: () => state.quitting,
+    getMainWindow: () => state.mainWindow,
+    closeSplash: () => { events.push('closeSplash'); state.splashCloses++; },
+    revealMain: () => { events.push('revealMain'); state.revealed++; },
+    openRevealGate: () => { events.push('openRevealGate'); state.gateOpens++; },
+    failStartup: (reason) => { events.push('failStartup'); state.failureReason = reason; },
+    prepareWindowsReveal: () => { events.push('prepareWindowsReveal'); },
+    setStartupInProgress: (value) => { state.startupInProgress = value; },
+    setTimer: (fn, ms) => {
+      const id = nextTimerId++;
+      timers.set(id, { fn, ms });
+      return id;
+    },
+    clearTimer: (id) => { timers.delete(id); },
+  });
+  return {
+    controller,
+    state,
+    events,
+    timers,
+    fireTimer(ms) {
+      const entry = [...timers.entries()].find(([, timer]) => timer.ms === ms);
+      assert.ok(entry, `未找到 ${ms}ms 定时器`);
+      timers.delete(entry[0]);
+      entry[1].fn();
+    },
+  };
+}
+
+test('startup reveal timeout dismisses splash and resets state if ready-to-show never fires', () => {
+  for (const isWindows of [true, false]) {
+    const harness = createRevealHarness({ isWindows });
+    harness.controller.arm();
+    assert.equal(harness.state.startupInProgress, true);
+
+    harness.fireTimer(STARTUP_REVEAL_TIMEOUT_MS);
+
+    assert.equal(harness.state.splashCloses, 1, '超时必须关闭占位窗口');
+    assert.equal(harness.state.startupInProgress, false, '超时必须复位启动状态');
+    assert.equal(harness.state.revealed, 1, '超时必须显示主窗');
+    assert.equal(harness.state.gateOpens, 1, '超时必须放行首帧闸门');
+    assert.equal(harness.state.failureReason, null, '主窗可用时不得误报启动失败');
+    assert.equal(harness.timers.size, 0, '超时后不得残留定时器');
+  }
+});
+
+test('startup reveal completes on first paint for non-Windows and delayed Windows paths', () => {
+  const nonWindows = createRevealHarness({ isWindows: false });
+  nonWindows.controller.arm();
+  nonWindows.controller.onReadyToShow();
+  assert.equal(nonWindows.state.splashCloses, 1);
+  assert.equal(nonWindows.state.revealed, 1);
+  assert.equal(nonWindows.state.gateOpens, 1);
+  assert.equal(nonWindows.state.startupInProgress, false);
+  assert.deepEqual(nonWindows.events, ['revealMain', 'closeSplash', 'openRevealGate']);
+  assert.equal(nonWindows.timers.size, 0);
+
+  const windows = createRevealHarness({ isWindows: true });
+  windows.controller.arm();
+  windows.controller.onReadyToShow();
+  assert.deepEqual(windows.events, ['prepareWindowsReveal']);
+  assert.equal(windows.state.startupInProgress, true);
+  assert.equal(windows.state.splashCloses, 0);
+
+  windows.fireTimer(WINDOWS_REVEAL_DELAY_MS);
+  assert.equal(windows.state.splashCloses, 1);
+  assert.equal(windows.state.revealed, 1);
+  assert.equal(windows.state.gateOpens, 1);
+  assert.equal(windows.state.startupInProgress, false);
+  assert.equal(windows.timers.size, 0, '完成路径必须清掉 15 秒兜底定时器');
+});
+
+test('startup reveal routes missing main window and load failures to startup failure', () => {
+  const missingMain = createRevealHarness();
+  missingMain.controller.arm();
+  missingMain.state.mainWindow = null;
+  missingMain.controller.onReadyToShow();
+  assert.equal(missingMain.state.splashCloses, 1);
+  assert.equal(missingMain.state.startupInProgress, false);
+  assert.equal(missingMain.state.failureReason, MAIN_WINDOW_UNAVAILABLE_REASON);
+  assert.equal(missingMain.state.gateOpens, 0);
+  assert.equal(missingMain.timers.size, 0);
+
+  const loadFailure = createRevealHarness();
+  loadFailure.controller.arm();
+  loadFailure.controller.fail('load failed');
+  assert.equal(loadFailure.state.splashCloses, 1);
+  assert.equal(loadFailure.state.startupInProgress, false);
+  assert.equal(loadFailure.state.failureReason, 'load failed');
+  assert.equal(loadFailure.state.revealed, 0);
+  assert.equal(loadFailure.state.gateOpens, 0);
+  assert.equal(loadFailure.timers.size, 0);
+});
+
+test('cancelling startup reveal on close clears timers and suppresses startup errors while quitting', () => {
+  const cancelled = createRevealHarness();
+  cancelled.controller.arm();
+  cancelled.controller.cancel();
+  assert.equal(cancelled.timers.size, 0);
+  assert.equal(cancelled.state.startupInProgress, false);
+  assert.equal(cancelled.state.failureReason, null);
+  cancelled.controller.onReadyToShow();
+  assert.equal(cancelled.state.revealed, 0);
+
+  const quitting = createRevealHarness();
+  quitting.controller.arm();
+  quitting.state.quitting = true;
+  quitting.controller.fail('load failed during quit');
+  assert.equal(quitting.state.splashCloses, 1);
+  assert.equal(quitting.state.startupInProgress, false);
+  assert.equal(quitting.state.failureReason, null, '主动退出时不得弹出启动失败');
+  assert.equal(quitting.timers.size, 0);
+
+  const willQuit = extractBracedBody(MAIN_SOURCE, "app.on('will-quit', () => {");
+  assert.match(willQuit, /startupReveal\.cancel\(\)/, '退出时必须取消启动兜底定时器');
+  assert.match(willQuit, /closeStartupWindow\(\)/, '退出时必须关闭占位窗口');
+  assert.match(willQuit, /startupInProgress = false/, '退出时必须复位启动状态');
+});
+
+test('startup window lifecycle does not quit while main window is pending', () => {
+  const body = extractBracedBody(MAIN_SOURCE, "app.on('window-all-closed', () => {");
+
+  assert.match(body, /startupWindow/, '窗口关闭处理必须识别启动占位窗口');
+  assert.match(body, /!mainWindow/, '主窗尚未创建时不能退出');
+  assert.match(body, /app\.quit\(\)/, '主窗关闭后仍须保留正常退出行为');
+  assert.match(MAIN_SOURCE, /splash\._closing = true/, '关闭占位窗口必须防止 close 事件重复拦截');
+
+  // 真实源码的 close 拦截必须同时看 startupInProgress / isQuitting / _closing：
+  // 启动中拦误触，托盘退出（isQuitting）与主动关闭（_closing）必须放行。
+  const closeHandler = extractBracedBody(MAIN_SOURCE, "splash.on('close', (event) => {");
+  assert.match(closeHandler, /startupInProgress/, '拦截条件必须检查启动状态');
+  assert.match(closeHandler, /!isQuitting/, '主动退出时不得拦截占位窗口关闭');
+  assert.match(closeHandler, /!splash\._closing/, '主动关闭占位窗口时不得拦截');
+  assert.match(closeHandler, /preventDefault\(\)/, '拦截必须通过 preventDefault 实现');
+});
+
+test('createStartupWindow guards ready-to-show/close and loads inline html', () => {
+  const body = extractBracedBody(MAIN_SOURCE, 'function createStartupWindow()');
+
+  assert.match(body, /isDestroyed\(\)/, '创建前必须防重复创建');
+  assert.match(body, /once\('ready-to-show'/, '占位窗口必须等首帧就绪再显示');
+  assert.match(body, /show\(\)/, '占位窗口必须真正显示');
+  assert.match(body, /nodeIntegration: false/, '占位窗口必须关闭 node 集成');
+  assert.match(body, /data:text\/html/, '占位页面必须内联');
+});
+
+test('closeStartupWindow is idempotent and marks the window before closing', () => {
+  const body = extractBracedBody(MAIN_SOURCE, 'function closeStartupWindow()');
+
+  assert.match(body, /isDestroyed\(\)/, '重复关闭必须安全返回');
+  assert.match(body, /_closing = true/, '关闭前必须标记 _closing');
+  assert.match(body, /startupWindow = null/, '关闭后必须清引用');
+});
+
+test('simulated startup window never blocks quit or drops user-initiated close', () => {
+  // 用假窗口模拟真实事件序列：默认 close 被拦截（startupInProgress），closeStartupWindow 放行。
+  const closed = [];
+  const fakeWindow = {
+    isDestroyed: () => false,
+    _closing: false,
+    listeners: {},
+    once(ev, fn) { this.listeners[ev] = fn; },
+    on(ev, fn) { this.listeners[ev] = fn; },
+    show() { closed.push('show'); },
+    loadURL: async () => {},
+    close() {
+      if (this._closing) { closed.push('closed'); this.listeners.closed?.(); }
+      else this.listeners.close?.({ preventDefault: () => closed.push('preventDefault') });
+    },
+  };
+  let startupInProgress = true;
+
+  // 注册与 main.js 相同的 close 拦截逻辑：启动中且非主动关闭时 preventDefault。
+  fakeWindow.on('close', (e) => {
+    if (startupInProgress && !fakeWindow._closing) e.preventDefault();
+  });
+
+  // 1) 启动中用户误触关闭：close 事件被拦截（对应 main.js close handler 的 preventDefault）。
+  fakeWindow.close();
+  assert.deepEqual(closed, ['preventDefault'], '启动中必须拦截用户关闭');
+
+  // 2) 主窗就绪后按 main.js 顺序：show 主窗 -> 关占位窗（_closing 放行 -> closed 清引用）。
+  fakeWindow.show();
+  startupInProgress = false;
+  fakeWindow._closing = true;
+  fakeWindow.close();
+  assert.deepEqual(closed, ['preventDefault', 'show', 'closed'], '放行后 close 必须真实触发 closed');
+
+  // 3) failStartup 路径再关一次也安全（幂等）：isDestroyed 才会跳过。
+  fakeWindow._closing = true;
+  fakeWindow.close();
+  assert.deepEqual(closed, ['preventDefault', 'show', 'closed', 'closed'], 'closeStartupWindow 必须幂等');
+  assert.ok(startupInProgress === false, '状态收敛后不再拦截 close');
+});
+
 test('bootstrap installs redaction and fatal logging before requiring main', () => {
   const redactIndex = BOOTSTRAP_SOURCE.indexOf('createConsoleRedactor({ target: console })');
   const bootstrapIndex = BOOTSTRAP_SOURCE.indexOf('installBootstrap({');
@@ -210,7 +452,7 @@ test('overlay prewarm and update cleanup are deferred until after first paint', 
   const code = stripComments(MAIN_SOURCE);
   assert.ok(!code.includes('setImmediate('), '启动路径不得用 setImmediate 立即预热/清理');
   const loadStart = code.indexOf("mainWindow.webContents.on('did-finish-load'");
-  const loadEnd = code.indexOf('const openRevealGate', loadStart);
+  const loadEnd = code.indexOf("mainWindow.once('ready-to-show'", loadStart);
   assert.ok(loadStart !== -1 && loadEnd > loadStart, '必须存在主窗 did-finish-load 处理器');
   const handler = code.slice(loadStart, loadEnd);
   assert.match(handler, /scheduleOverlayPrewarm\(\)/, '悬浮窗预热必须在首屏之后调度');

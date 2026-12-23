@@ -59,6 +59,26 @@ def test_reindex_reruns_on_mtime_change(setup_kb):
     assert info["reindexed_files"] == 1
 
 
+def test_reindex_file_only_processes_requested_path(setup_kb):
+    indexer, kb_dir, _ = setup_kb
+    requested = kb_dir / "a.md"
+    retained = kb_dir / "b.md"
+    requested.write_text("# A\n\nfirst", encoding="utf-8")
+    retained.write_text("# B\n\nretained", encoding="utf-8")
+    indexer.reindex()
+
+    retained.unlink()
+    (kb_dir / "unindexed.md").write_text("# New\n\nnot requested", encoding="utf-8")
+    requested.write_text("# A\n\nupdated", encoding="utf-8")
+    os.utime(requested, (requested.stat().st_atime, requested.stat().st_mtime + 10))
+
+    indexer.reindex_file("a.md")
+
+    docs = {doc["path"]: doc for doc in indexer.list_docs()}
+    assert set(docs) == {"a.md", "b.md"}
+    assert indexer.get_doc_full_text("a.md")["full_text"] == "updated"
+
+
 def test_reindex_marks_doc_as_failed_on_broken_loader(setup_kb, monkeypatch):
     indexer, kb_dir, _ = setup_kb
     (kb_dir / "a.md").write_text("# A\n\nt", encoding="utf-8")

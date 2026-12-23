@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
 from pathlib import Path
 import importlib
 import sys
@@ -80,6 +81,7 @@ def test_broadcast_counts_and_drops_when_queue_is_full(monkeypatch):
 
     monkeypatch.setattr(ws_mod, "_loop", InlineLoop())
     monkeypatch.setattr(ws_mod, "_msg_queue", FullQueue())
+    monkeypatch.setattr(ws_mod, "_shutting_down", False)
     monkeypatch.setattr(ws_mod, "_broadcast_drop_count", 0, raising=False)
 
     ws_mod.broadcast({"type": "audio_level", "value": 0.42})
@@ -107,7 +109,20 @@ def _stt_test_app(monkeypatch, engine):
     monkeypatch.setattr(common_router, "get_stt_engine", lambda: engine)
     monkeypatch.setattr(common_router.Path, "exists", lambda self: True)
     monkeypatch.setattr(audio_mod, "load_wav_file", lambda *args: (np.zeros(160, dtype=np.float32), 16000))
-    app = FastAPI()
+    @asynccontextmanager
+    async def lifespan(_app):
+        ws_mod.init_broadcast(asyncio.get_running_loop(), asyncio.Queue())
+        try:
+            yield
+        finally:
+            try:
+                await ws_mod.shutdown_clients()
+            finally:
+                ws_mod._loop = None
+                ws_mod._msg_queue = None
+                ws_mod._shutting_down = False
+
+    app = FastAPI(lifespan=lifespan)
     app.include_router(common_router.router, prefix="/api")
 
     @app.get("/ping")

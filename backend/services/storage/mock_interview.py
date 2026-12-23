@@ -339,6 +339,41 @@ def create_practice_session(*, parent_session_id: int) -> dict[str, Any]:
     )
 
 
+def _insert_question_row(
+    conn,
+    *,
+    session_id: int,
+    seq: int,
+    question_text: str,
+    question_type: str,
+    skill_tags: Optional[list[str]],
+    now: float,
+) -> int:
+    cursor = conn.execute(
+        """
+        INSERT INTO mock_interview_questions (
+            session_id, seq, question_text, question_type, status,
+            skill_tags_json, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, 'waiting_answer', ?, ?, ?)
+        """,
+        (
+            session_id,
+            _bounded_int(seq, fallback=1, minimum=1, maximum=10_000),
+            _clean_text(question_text),
+            _clean_text(question_type) or "general",
+            json.dumps(skill_tags or [], ensure_ascii=False),
+            now,
+            now,
+        ),
+    )
+    question_id = int(cursor.lastrowid)
+    conn.execute(
+        "UPDATE mock_interview_sessions SET status = 'in_progress', updated_at = ? WHERE id = ?",
+        (now, session_id),
+    )
+    return question_id
+
+
 def add_question(
     *,
     session_id: int,
@@ -356,27 +391,60 @@ def add_question(
             ).fetchone()
             if not session:
                 raise ValueError("Mock interview session not found")
-            cursor = conn.execute(
-                """
-                INSERT INTO mock_interview_questions (
-                    session_id, seq, question_text, question_type, status,
-                    skill_tags_json, created_at, updated_at
-                ) VALUES (?, ?, ?, ?, 'waiting_answer', ?, ?, ?)
-                """,
-                (
-                    session_id,
-                    _bounded_int(seq, fallback=1, minimum=1, maximum=10_000),
-                    _clean_text(question_text),
-                    _clean_text(question_type) or "general",
-                    json.dumps(skill_tags or [], ensure_ascii=False),
-                    now,
-                    now,
-                ),
+            question_id = _insert_question_row(
+                conn,
+                session_id=session_id,
+                seq=seq,
+                question_text=question_text,
+                question_type=question_type,
+                skill_tags=skill_tags,
+                now=now,
             )
-            question_id = int(cursor.lastrowid)
-            conn.execute(
-                "UPDATE mock_interview_sessions SET status = 'in_progress', updated_at = ? WHERE id = ?",
-                (now, session_id),
+            conn.commit()
+            row = conn.execute(
+                "SELECT * FROM mock_interview_questions WHERE id = ?", (question_id,)
+            ).fetchone()
+            return _question_from_row(row)
+        finally:
+            conn.close()
+
+
+def add_next_question(
+    *,
+    session_id: int,
+    question_text: str,
+    question_type: str = "general",
+    skill_tags: Optional[list[str]] = None,
+) -> dict[str, Any]:
+    now = time.time()
+    with _db_lock:
+        conn = _conn()
+        try:
+            session = conn.execute(
+                "SELECT id, status, planned_question_count FROM mock_interview_sessions WHERE id = ?",
+                (session_id,),
+            ).fetchone()
+            if not session:
+                raise ValueError("Mock interview session not found")
+            if session["status"] == "completed":
+                raise ValueError("会话已完成，不能继续出题")
+            question_count = int(
+                conn.execute(
+                    "SELECT COUNT(*) FROM mock_interview_questions WHERE session_id = ?",
+                    (session_id,),
+                ).fetchone()[0]
+            )
+            planned_count = int(session["planned_question_count"] or 0)
+            if question_count >= planned_count:
+                raise ValueError("已达到本场计划题数")
+            question_id = _insert_question_row(
+                conn,
+                session_id=session_id,
+                seq=question_count + 1,
+                question_text=question_text,
+                question_type=question_type,
+                skill_tags=skill_tags,
+                now=now,
             )
             conn.commit()
             row = conn.execute(

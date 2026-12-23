@@ -1,4 +1,4 @@
-import { render, screen } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 import ConfirmDialog from './ConfirmDialog'
 
@@ -22,5 +22,32 @@ describe('ConfirmDialog', () => {
     render(<ConfirmDialog open={false} title="标题" onConfirm={vi.fn()} onCancel={vi.fn()} />)
 
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+  })
+
+  it('traps Tab focus inside the dialog and restores focus on close', async () => {
+    const opener = document.createElement('button')
+    opener.textContent = 'opener'
+    document.body.appendChild(opener)
+    opener.focus()
+
+    const { rerender } = render(
+      <ConfirmDialog open title="确认" onConfirm={vi.fn()} onCancel={vi.fn()} />,
+    )
+
+    const cancelButton = screen.getByRole('button', { name: '取消' })
+    const confirmButton = screen.getByRole('button', { name: '确认' })
+    await waitFor(() => expect(document.activeElement).toBe(cancelButton))
+
+    fireEvent.keyDown(cancelButton, { key: 'Tab', shiftKey: true })
+    expect(document.activeElement).toBe(confirmButton)
+
+    fireEvent.keyDown(confirmButton, { key: 'Tab' })
+    expect(document.activeElement).toBe(cancelButton)
+
+    rerender(
+      <ConfirmDialog open={false} title="确认" onConfirm={vi.fn()} onCancel={vi.fn()} />,
+    )
+    expect(document.activeElement).toBe(opener)
+    opener.remove()
   })
 })

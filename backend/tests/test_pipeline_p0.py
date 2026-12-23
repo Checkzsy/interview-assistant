@@ -659,6 +659,8 @@ def test_start_nonblocking_keeps_session_idle_when_audio_start_fails(monkeypatch
 
     assert session.is_recording is False
     assert session.is_paused is False
+    assert audio.stop_calls == ["assist"]
+    assert audio.stop_kwargs == [{"clear_queue": False}]
     assert not any(
         event.get("type") == "recording" and event.get("value") is True
         for event in broadcasts

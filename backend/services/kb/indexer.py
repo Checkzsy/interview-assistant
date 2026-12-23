@@ -71,12 +71,79 @@ def stats() -> dict[str, Any]:
     return _get_store().stats()
 
 
+def _reindex_path(
+    path: Path, rel: str, store: KBStore, cfg: Any, *, force: bool = False
+) -> bool:
+    ext = path.suffix.lower()
+    if ext in _FAILED_DOC_EXTENSIONS:
+        try:
+            stat = path.stat()
+            store.upsert_doc(rel, stat.st_mtime, stat.st_size, "unsupported", None)
+            store.set_status(rel, "failed", _DOC_FAIL_MSG)
+        except Exception as e:  # pragma: no cover
+            _log.warning("kb indexer 记录 .doc 失败 %s: %s", rel, e)
+        return False
+
+    allowed = {ext.lower() for ext in cfg.kb_file_extensions}
+    if ext not in allowed:
+        return False
+
+    loader = _loaders.dispatch_loader(path)
+    if loader is None:
+        return False
+
+    try:
+        stat = path.stat()
+    except OSError as e:
+        _log.warning("kb indexer stat 失败 %s: %s", rel, e)
+        return False
+
+    existing = store.get_doc(rel)
+    if (
+        not force
+        and existing
+        and existing["mtime"] == stat.st_mtime
+        and existing["size"] == stat.st_size
+        and existing["status"] == "ok"
+    ):
+        return False
+
+    try:
+        raw = loader.load(path, rel_path=rel)
+        doc_id = store.upsert_doc(
+            path=rel,
+            mtime=stat.st_mtime,
+            size=stat.st_size,
+            loader=getattr(loader, "name", "unknown"),
+            title=raw.title,
+        )
+        chunks = chunk_doc(raw, max_chars=cfg.kb_chunk_max_chars)
+        store.replace_chunks(doc_id, chunks)
+        if str(getattr(cfg, "kb_semantic_model", "") or "").strip():
+            chunk_rows = store.get_chunk_rows(doc_id)
+            embed_doc_chunks(doc_id, [int(r["id"]) for r in chunk_rows])
+        return True
+    except Exception as e:
+        _log.warning("kb indexer 加载 %s 失败：%s", rel, e)
+        try:
+            store.upsert_doc(
+                rel,
+                stat.st_mtime,
+                stat.st_size,
+                getattr(loader, "name", "unknown"),
+                None,
+            )
+            store.set_status(rel, "failed", str(e)[:500])
+        except Exception as inner:  # pragma: no cover
+            _log.warning("kb indexer 记录失败状态时再次失败 %s: %s", rel, inner)
+        return False
+
+
 def reindex(force: bool = False) -> dict[str, Any]:
     cfg = get_config()
     kb_dir = resolve_path(cfg.kb_dir)
     kb_dir.mkdir(parents=True, exist_ok=True)
     store = _get_store()
-    allowed = {ext.lower() for ext in cfg.kb_file_extensions}
     reindexed = 0
     on_disk: set[str] = set()
 
@@ -87,69 +154,9 @@ def reindex(force: bool = False) -> dict[str, Any]:
             rel = str(path.relative_to(kb_dir)).replace(os.sep, "/")
         except ValueError:
             continue
-        ext = path.suffix.lower()
         on_disk.add(rel)
-
-        if ext in _FAILED_DOC_EXTENSIONS:
-            try:
-                st = path.stat()
-                store.upsert_doc(rel, st.st_mtime, st.st_size, "unsupported", None)
-                store.set_status(rel, "failed", _DOC_FAIL_MSG)
-            except Exception as e:  # pragma: no cover
-                _log.warning("kb indexer 记录 .doc 失败 %s: %s", rel, e)
-            continue
-
-        if ext not in allowed:
-            continue
-
-        loader = _loaders.dispatch_loader(path)
-        if loader is None:
-            continue
-
-        try:
-            stat = path.stat()
-        except OSError as e:
-            _log.warning("kb indexer stat 失败 %s: %s", rel, e)
-            continue
-
-        existing = store.get_doc(rel)
-        if (
-            not force
-            and existing
-            and existing["mtime"] == stat.st_mtime
-            and existing["size"] == stat.st_size
-            and existing["status"] == "ok"
-        ):
-            continue
-
-        try:
-            raw = loader.load(path, rel_path=rel)
-            doc_id = store.upsert_doc(
-                path=rel,
-                mtime=stat.st_mtime,
-                size=stat.st_size,
-                loader=getattr(loader, "name", "unknown"),
-                title=raw.title,
-            )
-            chunks = chunk_doc(raw, max_chars=cfg.kb_chunk_max_chars)
-            store.replace_chunks(doc_id, chunks)
-            if str(getattr(cfg, "kb_semantic_model", "") or "").strip():
-                chunk_rows = store.get_chunk_rows(doc_id)
-                embed_doc_chunks(doc_id, [int(r["id"]) for r in chunk_rows])
+        if _reindex_path(path, rel, store, cfg, force=force):
             reindexed += 1
-        except Exception as e:
-            _log.warning("kb indexer 加载 %s 失败：%s", rel, e)
-            try:
-                store.upsert_doc(
-                    rel,
-                    stat.st_mtime,
-                    stat.st_size,
-                    getattr(loader, "name", "unknown"),
-                    None,
-                )
-                store.set_status(rel, "failed", str(e)[:500])
-            except Exception as inner:  # pragma: no cover
-                _log.warning("kb indexer 记录失败状态时再次失败 %s: %s", rel, inner)
 
     for row in store.list_docs():
         if row["path"] not in on_disk:
@@ -241,12 +248,16 @@ def get_doc_full_text(rel_path: str) -> dict[str, Any]:
 def reindex_file(rel_path: str) -> dict[str, Any]:
     """按相对路径重建单文件索引；文件不存在时删除记录。"""
     cfg = get_config()
-    path = resolve_path(cfg.kb_dir) / rel_path
+    kb_dir = resolve_path(cfg.kb_dir)
+    path = kb_dir / rel_path
     store = _get_store()
     if not path.exists():
         store.delete_doc(rel_path)
         return store.stats()
-    return reindex()
+
+    rel = str(path.relative_to(kb_dir)).replace(os.sep, "/")
+    _reindex_path(path, rel, store, cfg, force=True)
+    return store.stats()
 
 
 def remove_file(rel_path: str) -> None:

@@ -52,6 +52,7 @@ class Session:
     candidate_asr_busy: bool = False
     candidate_asr_active_qa_id: str = ""
     candidate_asr_activity_at: float = 0.0
+    candidate_asr_token: int = 0
     last_llm_history_stats: dict = field(default_factory=dict)
     is_recording: bool = False
     is_paused: bool = False
@@ -132,16 +133,27 @@ class Session:
         self.current_candidate_qa_id = ""
 
     def mark_candidate_asr_busy(self, qa_id: str = ""):
+        self.candidate_asr_token += 1
         self.candidate_asr_busy = True
         self.candidate_asr_active_qa_id = (
             qa_id or self.candidate_asr_active_qa_id or self.current_candidate_qa_id or ""
         ).strip()
         self.candidate_asr_activity_at = time.time()
+        return self.candidate_asr_token
 
-    def mark_candidate_asr_idle(self):
+    def mark_candidate_asr_idle(
+        self,
+        expected_token: Optional[int] = None,
+        expected_qa_id: Optional[str] = None,
+    ) -> bool:
+        if expected_token is not None and expected_token != self.candidate_asr_token:
+            return False
+        if expected_qa_id is not None and (expected_qa_id or "").strip() != self.candidate_asr_active_qa_id:
+            return False
         self.candidate_asr_busy = False
         self.candidate_asr_active_qa_id = ""
         self.candidate_asr_activity_at = time.time()
+        return True
 
     def has_candidate_asr_pending_for_qa(self, qa_id: str, stale_after_sec: float = 8.0) -> bool:
         target = (qa_id or "").strip()
@@ -393,6 +405,7 @@ class Session:
         self.candidate_asr_busy = False
         self.candidate_asr_active_qa_id = ""
         self.candidate_asr_activity_at = 0.0
+        self.candidate_asr_token = 0
         self.is_recording = False
         self.is_paused = False
         self.last_device_id = -1

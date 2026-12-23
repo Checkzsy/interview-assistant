@@ -991,3 +991,204 @@ def test_start_passes_device_id_when_provided_in_exam_mode(monkeypatch):
     result = _run(assist_router.api_start({"device_id": 5}))
     assert result == {"ok": True}
     assert start_args["device_id"] == 5
+
+
+def test_get_config_redacts_speech_credentials(monkeypatch):
+    import json
+    from core.config import AppConfig
+
+    header_secret = "hdr-secret-route-123"
+    cfg = AppConfig(
+        doubao_stt_access_token="token-secret-route-123",
+        doubao_stt_api_key="doubao-key-secret-route-123",
+        generic_stt_api_key="generic-key-secret-route-123",
+        generic_stt_custom_headers='{"Authorization": "' + header_secret + '"}',
+    )
+    monkeypatch.setattr(common_router, "get_config", lambda: cfg)
+    monkeypatch.setattr(common_router, "_committed_config_version", lambda: "v-test")
+
+    payload = _run(common_router.api_get_config())
+    serialized = json.dumps(payload, ensure_ascii=False)
+
+    for secret in (
+        "token-secret-route-123",
+        "doubao-key-secret-route-123",
+        "generic-key-secret-route-123",
+        header_secret,
+    ):
+        assert secret not in serialized
+    assert payload["doubao_stt_access_token"] == ""
+    assert payload["doubao_stt_access_token_set"] is True
+    assert payload["generic_stt_custom_headers"] == ""
+    assert payload["generic_stt_custom_headers_set"] is True
+
+
+def test_update_config_resolves_speech_credential_sentinel_blank_and_replace(monkeypatch):
+    import json
+    from core.config import AppConfig
+
+    header_secret = "hdr-secret-update-456"
+    existing_headers = '{"Authorization": "' + header_secret + '"}'
+    cfg = AppConfig(
+        doubao_stt_access_token="existing-token-456",
+        doubao_stt_api_key="existing-doubao-key-456",
+        generic_stt_api_key="existing-generic-key-456",
+        generic_stt_custom_headers=existing_headers,
+    )
+    captured: dict[str, dict] = {}
+
+    def fake_update_config(d):
+        captured["d"] = dict(d)
+
+    async def fake_run_in_threadpool(fn, *args, **kwargs):
+        return fn(*args, **kwargs)
+
+    monkeypatch.setattr(common_router, "update_config", fake_update_config)
+    monkeypatch.setattr(common_router, "run_in_threadpool", fake_run_in_threadpool)
+    monkeypatch.setattr(common_router, "get_config", lambda: cfg)
+    monkeypatch.setattr(common_router, "_committed_config_version", lambda: "v-test")
+
+    body = _Body(
+        doubao_stt_access_token="__IA_KEEP_EXISTING_API_KEY__",
+        doubao_stt_api_key="",
+        generic_stt_api_key="new-generic-key-789",
+        generic_stt_custom_headers="__IA_KEEP_EXISTING_API_KEY__",
+    )
+    result = _run(common_router.api_update_config(body))
+    serialized = json.dumps(result, ensure_ascii=False)
+
+    assert captured["d"]["doubao_stt_access_token"] == "existing-token-456"
+    assert captured["d"]["doubao_stt_api_key"] == "existing-doubao-key-456"
+    assert captured["d"]["generic_stt_api_key"] == "new-generic-key-789"
+    assert captured["d"]["generic_stt_custom_headers"] == existing_headers
+    for secret in (
+        "existing-token-456",
+        "existing-doubao-key-456",
+        "new-generic-key-789",
+        header_secret,
+    ):
+        assert secret not in serialized
+
+
+def test_update_config_explicitly_clears_speech_credentials(monkeypatch):
+    import json
+    from core.config import AppConfig
+
+    old_token = "tok-clear-old-421"
+    old_app_id = "app-keep-old-422"
+    old_headers = '{"X-Test": "headers-clear-old-423"}'
+    new_generic_key = "key-replace-new-424"
+    state = {
+        "cfg": AppConfig(
+            doubao_stt_access_token=old_token,
+            doubao_stt_app_id=old_app_id,
+            generic_stt_api_key="key-keep-old-425",
+            generic_stt_custom_headers=old_headers,
+        )
+    }
+    captured: dict[str, dict] = {}
+
+    def fake_update_config(updates):
+        captured["d"] = dict(updates)
+        data = state["cfg"].model_dump()
+        for key, value in updates.items():
+            if hasattr(state["cfg"], key):
+                data[key] = value
+        state["cfg"] = AppConfig(**data)
+
+    async def fake_run_in_threadpool(fn, *args, **kwargs):
+        return fn(*args, **kwargs)
+
+    monkeypatch.setattr(common_router, "update_config", fake_update_config)
+    monkeypatch.setattr(common_router, "run_in_threadpool", fake_run_in_threadpool)
+    monkeypatch.setattr(common_router, "get_config", lambda: state["cfg"])
+    monkeypatch.setattr(common_router, "_reconcile_stt_preparation", lambda **kwargs: [])
+    monkeypatch.setattr(common_router, "run_preparation_actions", lambda actions: None)
+    monkeypatch.setattr(common_router, "_committed_config_version", lambda: "v-test")
+
+    body = _Body(
+        doubao_stt_access_token="__IA_CLEAR_EXISTING_API_KEY__",
+        doubao_stt_app_id="",
+        generic_stt_api_key=new_generic_key,
+        generic_stt_custom_headers="__IA_CLEAR_EXISTING_API_KEY__",
+    )
+    result = _run(common_router.api_update_config(body))
+    serialized = json.dumps(result, ensure_ascii=False)
+
+    assert captured["d"]["doubao_stt_access_token"] == ""
+    assert captured["d"]["doubao_stt_app_id"] == old_app_id
+    assert captured["d"]["generic_stt_api_key"] == new_generic_key
+    assert captured["d"]["generic_stt_custom_headers"] == ""
+    assert result["doubao_stt_access_token"] == ""
+    assert result["doubao_stt_access_token_set"] is False
+    assert result["doubao_stt_app_id"] == ""
+    assert result["doubao_stt_app_id_set"] is True
+    assert result["generic_stt_api_key"] == ""
+    assert result["generic_stt_api_key_set"] is True
+    assert result["generic_stt_custom_headers"] == ""
+    assert result["generic_stt_custom_headers_set"] is False
+    for secret in (old_token, old_app_id, old_headers, "headers-clear-old-423", new_generic_key):
+        assert secret not in serialized
+
+
+def test_concurrent_config_update_resolves_speech_credentials_under_transaction(monkeypatch):
+    import json
+    import threading
+    from core.config import AppConfig
+
+    old_token = "tok-race-old-511"
+    new_token = "tok-race-new-512"
+    state = {"cfg": AppConfig(doubao_stt_access_token=old_token)}
+    a_reached_dispatch = threading.Event()
+    release_a = threading.Event()
+    results: dict[str, dict] = {}
+
+    def fake_update_config(updates):
+        data = state["cfg"].model_dump()
+        for key, value in updates.items():
+            if hasattr(state["cfg"], key):
+                data[key] = value
+        state["cfg"] = AppConfig(**data)
+
+    async def fake_run_in_threadpool(fn, *args, **kwargs):
+        updates = args[0] if args else {}
+        if updates.get("generic_stt_model") == "race-a":
+            a_reached_dispatch.set()
+            if not release_a.wait(5):
+                raise TimeoutError("timed out waiting to release update A")
+        return fn(*args, **kwargs)
+
+    monkeypatch.setattr(common_router, "update_config", fake_update_config)
+    monkeypatch.setattr(common_router, "run_in_threadpool", fake_run_in_threadpool)
+    monkeypatch.setattr(common_router, "get_config", lambda: state["cfg"])
+    monkeypatch.setattr(common_router, "_reconcile_stt_preparation", lambda **kwargs: [])
+    monkeypatch.setattr(common_router, "run_preparation_actions", lambda actions: None)
+    monkeypatch.setattr(common_router, "_committed_config_version", lambda: "v-test")
+
+    def run_update(name, body):
+        results[name] = _run(common_router.api_update_config(body))
+
+    thread_a = threading.Thread(
+        target=run_update,
+        args=(
+            "a",
+            _Body(
+                generic_stt_model="race-a",
+                doubao_stt_access_token="__IA_KEEP_EXISTING_API_KEY__",
+            ),
+        ),
+    )
+    thread_a.start()
+    try:
+        assert a_reached_dispatch.wait(5), "update A never reached dispatch"
+        run_update("b", _Body(generic_stt_model="race-b", doubao_stt_access_token=new_token))
+    finally:
+        release_a.set()
+        thread_a.join(15)
+    assert not thread_a.is_alive()
+    assert state["cfg"].doubao_stt_access_token == new_token
+    assert results["b"]["doubao_stt_access_token"] == ""
+    assert results["a"]["doubao_stt_access_token"] == ""
+    serialized = json.dumps(results, ensure_ascii=False)
+    assert old_token not in serialized
+    assert new_token not in serialized

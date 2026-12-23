@@ -23,6 +23,7 @@ from core.config import get_config
 from core.env import env_int
 from core.runtime_paths import frontend_dist
 from core.logger import setup_logging, get_logger
+from core.resource_lanes import shutdown_low_priority_lane
 from services.stt import get_stt_engine
 from services.stt.factory import (
     get_preparation_runtime_id,
@@ -126,6 +127,7 @@ async def lifespan(app: FastAPI):
     assist.shutdown_background_workers()
     assist.stop_translate_worker()
     shutdown_preparation_lane()
+    shutdown_low_priority_lane()
     dispatch_task.cancel()
     heartbeat_task.cancel()
     for task in (dispatch_task, heartbeat_task):

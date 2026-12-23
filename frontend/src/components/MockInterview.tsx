@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import {
   api,
   getErrorMessage,
@@ -32,14 +32,50 @@ export default function MockInterview() {
   const [resumingSessionId, setResumingSessionId] = useState<number | null>(null)
   const [deletingSessionId, setDeletingSessionId] = useState<number | null>(null)
 
+  const sessionGenerationRef = useRef(0)
+  const listRequestSeqRef = useRef(0)
+  const listMutationSeqRef = useRef(0)
+
+  const beginSessionTransition = () => {
+    sessionGenerationRef.current += 1
+    setCreating(false)
+    setGenerating(false)
+    setSubmitting(false)
+    setAudioSubmitting(false)
+    setReviewing(false)
+    setFinishing(false)
+    setReporting(false)
+    setCreatingPractice(false)
+    setResumingSessionId(null)
+    setDeletingSessionId(null)
+    return sessionGenerationRef.current
+  }
+
   useEffect(() => {
     let cancelled = false
+    const requestSeq = listRequestSeqRef.current + 1
+    listRequestSeqRef.current = requestSeq
+    const mutationSeq = listMutationSeqRef.current
     api.mockInterviewSessions()
       .then((res) => {
-        if (!cancelled) setSessions(res.items)
+        if (
+          cancelled ||
+          listRequestSeqRef.current !== requestSeq ||
+          listMutationSeqRef.current !== mutationSeq
+        ) {
+          return
+        }
+        setSessions(res.items)
       })
       .catch((err) => {
-        if (!cancelled) setError(getErrorMessage(err, '加载历史会话失败'))
+        if (
+          cancelled ||
+          listRequestSeqRef.current !== requestSeq ||
+          listMutationSeqRef.current !== mutationSeq
+        ) {
+          return
+        }
+        setError(getErrorMessage(err, '加载历史会话失败'))
       })
     return () => {
       cancelled = true
@@ -70,10 +106,12 @@ export default function MockInterview() {
 
   const handleResumeSession = async (sessionId: number) => {
     if (resumingSessionId !== null) return
+    const generation = beginSessionTransition()
     setResumingSessionId(sessionId)
     setError(null)
     try {
       const detail = await api.mockInterviewSession(sessionId)
+      if (sessionGenerationRef.current !== generation) return
       setSession(detail)
       setCompany(detail.company)
       setRole(detail.role)
@@ -91,34 +129,42 @@ export default function MockInterview() {
       setAnswer(currentQuestion?.answer_text ?? '')
       setStatusText('已恢复会话')
     } catch (err) {
+      if (sessionGenerationRef.current !== generation) return
       setError(getErrorMessage(err, '恢复会话失败'))
     } finally {
-      setResumingSessionId(null)
+      if (sessionGenerationRef.current === generation) setResumingSessionId(null)
     }
   }
 
   const handleDeleteSession = async (sessionId: number) => {
     if (deletingSessionId !== null) return
+    const deletesCurrent = session?.id === sessionId
+    const cancelsResume = resumingSessionId === sessionId
+    const generation =
+      deletesCurrent || cancelsResume ? beginSessionTransition() : sessionGenerationRef.current
     setDeletingSessionId(sessionId)
     setError(null)
     try {
       await api.mockInterviewDeleteSession(sessionId)
+      listMutationSeqRef.current += 1
       setSessions((prev) => prev.filter((item) => item.id !== sessionId))
-      if (session?.id === sessionId) {
+      if (deletesCurrent && sessionGenerationRef.current === generation) {
         setSession(null)
         setQuestion(null)
         setAnswer('')
         setStatusText('准备中')
       }
     } catch (err) {
+      if (sessionGenerationRef.current !== generation) return
       setError(getErrorMessage(err, '删除失败'))
     } finally {
-      setDeletingSessionId(null)
+      if (sessionGenerationRef.current === generation) setDeletingSessionId(null)
     }
   }
 
   const handleCreate = async () => {
     if (!role.trim() || creating) return
+    const generation = beginSessionTransition()
     setCreating(true)
     setError(null)
     try {
@@ -130,45 +176,53 @@ export default function MockInterview() {
         resume_snapshot: resumeSnapshot.trim(),
         planned_question_count: Math.max(1, Math.min(50, Number(plannedCount) || 5)),
       })
+      if (sessionGenerationRef.current !== generation) return
       setSession(created)
       setQuestion(null)
       setAnswer('')
       setStatusText('会话已创建')
     } catch (err) {
+      if (sessionGenerationRef.current !== generation) return
       setError(getErrorMessage(err, '创建模拟面试会话失败'))
     } finally {
-      setCreating(false)
+      if (sessionGenerationRef.current === generation) setCreating(false)
     }
   }
 
   const handleGenerateQuestion = async () => {
     if (!session || !canGenerate || generating) return
+    const generation = sessionGenerationRef.current
     setGenerating(true)
     setError(null)
     try {
       const nextQuestion = await api.mockInterviewGenerateQuestion(session.id)
+      if (sessionGenerationRef.current !== generation) return
       setQuestion(nextQuestion)
       setAnswer('')
       setStatusText(`第 ${nextQuestion.seq} 题已生成`)
     } catch (err) {
+      if (sessionGenerationRef.current !== generation) return
       setError(getErrorMessage(err, '生成面试题失败'))
     } finally {
-      setGenerating(false)
+      if (sessionGenerationRef.current === generation) setGenerating(false)
     }
   }
 
   const handleSubmitAnswer = async () => {
     if (!question || !canSubmit || submitting) return
+    const generation = sessionGenerationRef.current
     setSubmitting(true)
     setError(null)
     try {
       const updated = await api.mockInterviewSubmitAnswer(question.id, answer.trim())
+      if (sessionGenerationRef.current !== generation) return
       setQuestion((prev) => (prev ? { ...prev, ...updated } : updated))
       setStatusText('回答已提交，可以生成点评')
     } catch (err) {
+      if (sessionGenerationRef.current !== generation) return
       setError(getErrorMessage(err, '提交回答失败'))
     } finally {
-      setSubmitting(false)
+      if (sessionGenerationRef.current === generation) setSubmitting(false)
     }
   }
 
@@ -180,80 +234,96 @@ export default function MockInterview() {
       setError('仅支持 WAV 格式的语音回答')
       return
     }
+    const generation = sessionGenerationRef.current
     setAudioSubmitting(true)
     setError(null)
     try {
       const updated = await api.mockInterviewSubmitAudioAnswer(question.id, file)
+      if (sessionGenerationRef.current !== generation) return
       setQuestion((prev) => (prev ? { ...prev, ...updated } : updated))
       setStatusText('语音回答已转写并提交')
     } catch (err) {
+      if (sessionGenerationRef.current !== generation) return
       setError(getErrorMessage(err, '上传语音回答失败'))
     } finally {
-      setAudioSubmitting(false)
+      if (sessionGenerationRef.current === generation) setAudioSubmitting(false)
     }
   }
 
   const handleGenerateFeedback = async () => {
     if (!question || !canReview || reviewing) return
+    const generation = sessionGenerationRef.current
     setReviewing(true)
     setError(null)
     try {
       const reviewed = await api.mockInterviewGenerateFeedback(question.id)
+      if (sessionGenerationRef.current !== generation) return
       setQuestion((prev) => (prev ? { ...prev, ...reviewed } : reviewed))
       setStatusText('点评已生成')
     } catch (err) {
+      if (sessionGenerationRef.current !== generation) return
       setError(getErrorMessage(err, '生成点评失败'))
     } finally {
-      setReviewing(false)
+      if (sessionGenerationRef.current === generation) setReviewing(false)
     }
   }
 
   const handleFinish = async () => {
     if (!session || !canFinish || finishing) return
+    const generation = sessionGenerationRef.current
     setFinishing(true)
     setError(null)
     try {
       await api.mockInterviewFinishSession(session.id)
+      if (sessionGenerationRef.current !== generation) return
       setSession((prev) => (prev ? { ...prev, status: 'completed' } : prev))
       setStatusText('面试已完成')
     } catch (err) {
+      if (sessionGenerationRef.current !== generation) return
       setError(getErrorMessage(err, '完成面试失败'))
     } finally {
-      setFinishing(false)
+      if (sessionGenerationRef.current === generation) setFinishing(false)
     }
   }
 
 
   const handleGenerateReport = async () => {
     if (!session || !canGenerateReport || reporting) return
+    const generation = sessionGenerationRef.current
     setReporting(true)
     setError(null)
     try {
       const reported = await api.mockInterviewGenerateReport(session.id)
+      if (sessionGenerationRef.current !== generation) return
       setSession(reported)
       setStatusText('整场报告已生成')
     } catch (err) {
+      if (sessionGenerationRef.current !== generation) return
       setError(getErrorMessage(err, '生成整场报告失败'))
     } finally {
-      setReporting(false)
+      if (sessionGenerationRef.current === generation) setReporting(false)
     }
   }
 
   const handleCreatePracticeSession = async () => {
     if (!session || !canCreatePractice || creatingPractice) return
+    const generation = beginSessionTransition()
     setCreatingPractice(true)
     setError(null)
     try {
       const practice = await api.mockInterviewCreatePracticeSession(session.id)
+      if (sessionGenerationRef.current !== generation) return
+      listMutationSeqRef.current += 1
       setSession(practice)
       setQuestion(null)
       setAnswer('')
       setSessions((prev) => [practice, ...prev])
       setStatusText('弱项复练会话已创建')
     } catch (err) {
+      if (sessionGenerationRef.current !== generation) return
       setError(getErrorMessage(err, '创建弱项复练会话失败'))
     } finally {
-      setCreatingPractice(false)
+      if (sessionGenerationRef.current === generation) setCreatingPractice(false)
     }
   }
 

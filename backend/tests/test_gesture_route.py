@@ -1,6 +1,7 @@
 import asyncio
 import os
 import sys
+import threading
 
 import pytest
 from fastapi import HTTPException
@@ -17,11 +18,13 @@ class FakeService:
         self.enabled = False
         self.error = ""
         self.calls = []
+        self.set_enabled_thread_id = None
 
     def configure(self, **kwargs):
         self.calls.append(("configure", sorted(kwargs)))
 
     def set_enabled(self, enabled):
+        self.set_enabled_thread_id = threading.get_ident()
         self.calls.append(("set_enabled", enabled))
         if not enabled:
             self.enabled = False
@@ -63,3 +66,19 @@ def test_disable_does_not_reconfigure(monkeypatch):
 
     assert result == {"ok": True, "enabled": False}
     assert fake.calls == [("set_enabled", False)]
+
+
+def test_enable_offloads_blocking_watch_startup(monkeypatch):
+    fake = FakeService()
+    monkeypatch.setattr(gesture_pkg, "gesture_service", fake)
+
+    async def run_route():
+        loop_thread_id = threading.get_ident()
+        result = await api_gesture(GestureSetting(enabled=True))
+        return loop_thread_id, result
+
+    loop_thread_id, result = asyncio.run(run_route())
+
+    assert result == {"ok": True, "enabled": True}
+    assert fake.set_enabled_thread_id is not None
+    assert fake.set_enabled_thread_id != loop_thread_id

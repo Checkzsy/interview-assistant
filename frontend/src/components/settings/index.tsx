@@ -158,7 +158,14 @@ export default function SettingsDrawer() {
     const initial = collectFocusable()
     initial[0]?.focus()
 
+    const hasExternalModal = () =>
+      Array.from(document.querySelectorAll<HTMLElement>('[role="dialog"][aria-modal="true"]')).some(
+        (dialog) => !root.contains(dialog),
+      )
+
     const handleKeyDown = (e: KeyboardEvent) => {
+      // 确认框等 portal 到 body 的上层弹窗打开时，把 Tab 与 Esc 让给它们。
+      if (hasExternalModal()) return
       if (e.key === 'Escape') {
         closeSettings()
         return

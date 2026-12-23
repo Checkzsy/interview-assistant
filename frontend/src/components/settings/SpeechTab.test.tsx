@@ -657,4 +657,212 @@ describe('SpeechTab staged preparation feedback', () => {
 
     expect(apiMock.getSttStatus.mock.calls.length).toBe(callsBeforeUnmount)
   })
+
+  it('keeps redacted configured doubao and generic credentials on unrelated saves', async () => {
+    useInterviewStore.setState((state) => ({
+      config: {
+        ...(state.config as any),
+        stt_provider: 'doubao',
+        doubao_stt_app_id: '',
+        doubao_stt_access_token: '',
+        doubao_stt_api_key: '',
+        doubao_stt_app_id_set: true,
+        doubao_stt_access_token_set: true,
+        doubao_stt_api_key_set: true,
+        generic_stt_api_key: '',
+        generic_stt_custom_headers: '',
+        generic_stt_api_key_set: true,
+        generic_stt_custom_headers_set: true,
+      },
+    }) as any)
+
+    render(<SpeechTab />)
+
+    expect(screen.getAllByText('配置完整').length).toBeGreaterThan(0)
+    fireEvent.click(screen.getByText('保存语音配置'))
+
+    await waitFor(() => {
+      expect(updateConfigAndRefresh).toHaveBeenCalledWith(expect.objectContaining({
+        doubao_stt_app_id: '__IA_KEEP_EXISTING_API_KEY__',
+        doubao_stt_access_token: '__IA_KEEP_EXISTING_API_KEY__',
+        doubao_stt_api_key: '__IA_KEEP_EXISTING_API_KEY__',
+        generic_stt_api_key: '__IA_KEEP_EXISTING_API_KEY__',
+        generic_stt_custom_headers: '__IA_KEEP_EXISTING_API_KEY__',
+      }))
+    })
+  })
+
+  it('replaces only user-entered credentials while keeping other configured credentials', async () => {
+    useInterviewStore.setState((state) => ({
+      config: {
+        ...(state.config as any),
+        stt_provider: 'generic',
+        generic_stt_api_base_url: 'https://stt.example.com/v1',
+        generic_stt_api_key: '',
+        generic_stt_model: 'stt-model',
+        generic_stt_custom_headers: '',
+        generic_stt_api_key_set: true,
+        generic_stt_custom_headers_set: true,
+      },
+    }) as any)
+
+    render(<SpeechTab />)
+    fireEvent.change(screen.getByPlaceholderText(/X-Custom-Header/), {
+      target: { value: '{"X-New": "new-value"}' },
+    })
+    fireEvent.click(screen.getByText('保存语音配置'))
+
+    await waitFor(() => {
+      expect(updateConfigAndRefresh).toHaveBeenCalledWith(expect.objectContaining({
+        generic_stt_api_key: '__IA_KEEP_EXISTING_API_KEY__',
+        generic_stt_custom_headers: '{"X-New": "new-value"}',
+      }))
+    })
+  })
+
+  it('scrubs a newly typed credential after save so later unrelated saves preserve it', async () => {
+    const secret = 'secret-typed-once-581'
+    useInterviewStore.setState((state) => ({
+      config: {
+        ...(state.config as any),
+        stt_provider: 'generic',
+        generic_stt_api_base_url: 'https://stt.example.com/v1',
+        generic_stt_api_key: '',
+        generic_stt_api_key_set: false,
+        generic_stt_model: 'stt-model',
+      },
+    }) as any)
+    vi.mocked(updateConfigAndRefresh).mockImplementation(async (data) => {
+      const nextConfig = {
+        ...useInterviewStore.getState().config!,
+        ...data,
+        generic_stt_api_key: '',
+        generic_stt_api_key_set: true,
+        stt_config_version: 'v-2',
+      }
+      useInterviewStore.setState({ config: nextConfig })
+      return nextConfig
+    })
+
+    render(<SpeechTab />)
+    const apiKeyInput = screen.getByPlaceholderText('填入 API Key')
+    fireEvent.change(apiKeyInput, { target: { value: secret } })
+    fireEvent.click(screen.getByText('保存语音配置'))
+
+    await waitFor(() => {
+      expect(updateConfigAndRefresh).toHaveBeenCalledTimes(1)
+      expect(apiKeyInput).toHaveValue('')
+    })
+    expect(screen.queryByDisplayValue(secret)).not.toBeInTheDocument()
+
+    fireEvent.change(screen.getByPlaceholderText('模型名'), { target: { value: 'stt-model-v2' } })
+    fireEvent.click(screen.getByText('保存语音配置'))
+
+    await waitFor(() => {
+      expect(updateConfigAndRefresh).toHaveBeenCalledTimes(2)
+    })
+    const secondPayload = vi.mocked(updateConfigAndRefresh).mock.calls[1][0]
+    expect(secondPayload).toEqual(expect.objectContaining({
+      generic_stt_model: 'stt-model-v2',
+      generic_stt_api_key: '__IA_KEEP_EXISTING_API_KEY__',
+    }))
+    expect(JSON.stringify(secondPayload)).not.toContain(secret)
+  })
+
+  it('uses the explicit clear control and scrubs the clear intent after save', async () => {
+    useInterviewStore.setState((state) => ({
+      config: {
+        ...(state.config as any),
+        stt_provider: 'generic',
+        generic_stt_api_base_url: 'https://stt.example.com/v1',
+        generic_stt_api_key: '',
+        generic_stt_api_key_set: true,
+        generic_stt_model: 'stt-model',
+      },
+    }) as any)
+    vi.mocked(updateConfigAndRefresh).mockImplementation(async (data) => {
+      const nextConfig = {
+        ...useInterviewStore.getState().config!,
+        ...data,
+        generic_stt_api_key: '',
+        generic_stt_api_key_set: false,
+        stt_config_version: 'v-2',
+      }
+      useInterviewStore.setState({ config: nextConfig })
+      return nextConfig
+    })
+
+    render(<SpeechTab />)
+    expect(screen.getByPlaceholderText('填入 API Key')).toHaveValue('')
+    fireEvent.click(screen.getByRole('button', { name: '清除已保存的 API Key' }))
+    expect(screen.getByRole('button', { name: '撤销清除 API Key' })).toBeInTheDocument()
+    fireEvent.click(screen.getByText('保存语音配置'))
+
+    await waitFor(() => {
+      expect(updateConfigAndRefresh).toHaveBeenCalledWith(expect.objectContaining({
+        generic_stt_api_key: '__IA_CLEAR_EXISTING_API_KEY__',
+      }))
+    })
+    await waitFor(() => {
+      expect(screen.queryByRole('button', { name: /清除.*API Key/ })).not.toBeInTheDocument()
+    })
+
+    fireEvent.change(screen.getByPlaceholderText('模型名'), { target: { value: 'stt-model-v2' } })
+    fireEvent.click(screen.getByText('保存语音配置'))
+
+    await waitFor(() => {
+      expect(updateConfigAndRefresh).toHaveBeenCalledTimes(2)
+    })
+    const secondPayload = vi.mocked(updateConfigAndRefresh).mock.calls[1][0]
+    expect(secondPayload).toEqual(expect.objectContaining({
+      generic_stt_model: 'stt-model-v2',
+      generic_stt_api_key: '',
+    }))
+  })
+
+  it('does not overwrite newer unrelated edits while scrubbing a saved credential', async () => {
+    const secret = 'secret-in-flight-730'
+    useInterviewStore.setState((state) => ({
+      config: {
+        ...(state.config as any),
+        stt_provider: 'generic',
+        generic_stt_api_base_url: 'https://stt.example.com/v1',
+        generic_stt_api_key: '',
+        generic_stt_api_key_set: false,
+        generic_stt_model: 'stt-model',
+      },
+    }) as any)
+    const deferred = createDeferred<any>()
+    vi.mocked(updateConfigAndRefresh).mockReturnValueOnce(deferred.promise)
+
+    render(<SpeechTab />)
+    const apiKeyInput = screen.getByPlaceholderText('填入 API Key')
+    const modelInput = screen.getByPlaceholderText('模型名')
+    fireEvent.change(apiKeyInput, { target: { value: secret } })
+    fireEvent.click(screen.getByText('保存语音配置'))
+    await waitFor(() => {
+      expect(updateConfigAndRefresh).toHaveBeenCalledTimes(1)
+    })
+    const payload = vi.mocked(updateConfigAndRefresh).mock.calls[0][0]
+
+    fireEvent.change(modelInput, { target: { value: 'newer-model' } })
+    await act(async () => {
+      const nextConfig = {
+        ...useInterviewStore.getState().config!,
+        ...payload,
+        generic_stt_api_key: '',
+        generic_stt_api_key_set: true,
+        generic_stt_model: 'stt-model',
+        stt_config_version: 'v-2',
+      }
+      useInterviewStore.setState({ config: nextConfig })
+      deferred.resolve(nextConfig)
+    })
+
+    await waitFor(() => {
+      expect(apiKeyInput).toHaveValue('')
+    })
+    expect(modelInput).toHaveValue('newer-model')
+    expect(screen.queryByDisplayValue(secret)).not.toBeInTheDocument()
+  })
 })

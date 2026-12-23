@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import threading
 from pathlib import Path
 import importlib
 import sys
@@ -278,3 +279,57 @@ def test_api_start_rejects_while_exam_preflight_is_running(
     assert exc_info.value.status_code == 409
     assert "链路检测正在运行" in str(exc_info.value.detail)
     assert started == []
+
+
+def test_api_capture_server_screen_offloads_capture_to_threadpool(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    capture_threads: list[int] = []
+
+    def fake_capture():
+        capture_threads.append(threading.get_ident())
+        return "data:image/png;base64,capture"
+
+    async def run_route():
+        loop_thread = threading.get_ident()
+        result = await assist_routes.api_capture_server_screen()
+        return loop_thread, result
+
+    monkeypatch.setattr("services.capture.capture_primary_left_half_data_url", fake_capture)
+    loop_thread, result = asyncio.run(run_route())
+
+    assert result == {"ok": True, "image": "data:image/png;base64,capture"}
+    assert capture_threads and capture_threads[0] != loop_thread
+
+
+def test_api_ask_from_server_screen_offloads_capture_to_threadpool(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    capture_threads: list[int] = []
+    submitted: list[object] = []
+
+    def fake_capture():
+        capture_threads.append(threading.get_ident())
+        return "data:image/jpeg;base64,a"
+
+    async def run_route():
+        loop_thread = threading.get_ident()
+        result = await assist_routes.api_ask_from_server_screen()
+        return loop_thread, result
+
+    monkeypatch.setattr("services.llm.has_vision_model", lambda: True)
+    monkeypatch.setattr("services.capture.capture_primary_left_half_data_url", fake_capture)
+    monkeypatch.setattr(assist_routes, "get_config", lambda: SimpleNamespace(
+        language="zh",
+        screen_capture_region="left_half",
+        written_exam_mode=False,
+    ))
+    monkeypatch.setattr(assist_routes, "pick_model_index", lambda task, busy: 0)
+    monkeypatch.setattr(assist_routes, "cancel_answer_work", lambda reset_session_data=False: None)
+    monkeypatch.setattr(assist_routes, "submit_answer_task", lambda task: submitted.append(task) or True)
+
+    loop_thread, result = asyncio.run(run_route())
+
+    assert result == {"ok": True}
+    assert capture_threads and capture_threads[0] != loop_thread
+    assert len(submitted) == 1

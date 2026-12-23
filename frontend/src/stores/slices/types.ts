@@ -46,14 +46,19 @@ export interface AppConfig {
   whisper_language: string
   whisper_preload: boolean
   doubao_stt_app_id: string
+  doubao_stt_app_id_set?: boolean
   doubao_stt_access_token: string
+  doubao_stt_access_token_set?: boolean
   doubao_stt_api_key: string
+  doubao_stt_api_key_set?: boolean
   doubao_stt_resource_id: string
   doubao_stt_boosting_table_id: string
   generic_stt_api_base_url: string
   generic_stt_api_key: string
+  generic_stt_api_key_set?: boolean
   generic_stt_model: string
   generic_stt_custom_headers: string
+  generic_stt_custom_headers_set?: boolean
   candidate_asr_enabled?: boolean
   candidate_stt_provider?: string
   candidate_whisper_model?: string

@@ -296,7 +296,7 @@ async def api_ask_from_server_screen(body: Optional[ServerScreenQuestion] = None
     if not has_vision_model():
         raise HTTPException(400, "请至少配置一个支持识图且已填写 API Key 的模型")
     try:
-        data_url = capture_primary_left_half_data_url()
+        data_url = await run_in_threadpool(capture_primary_left_half_data_url)
     except ScreenCaptureError as e:
         raise HTTPException(503, str(e))
     cfg = get_config()
@@ -348,7 +348,7 @@ async def api_gesture(body: GestureSetting):
 
     if body.enabled:
         gesture_service.configure(submit=_submit_rect_answer, broadcast=broadcast)
-    ok = gesture_service.set_enabled(body.enabled)
+    ok = await run_in_threadpool(gesture_service.set_enabled, body.enabled)
     if body.enabled and not ok:
         raise HTTPException(503, f"无法启用鼠标手势: {gesture_service.error}")
     return {"ok": True, "enabled": gesture_service.enabled}
@@ -359,7 +359,8 @@ async def api_capture_server_screen():
     from services.capture import ScreenCaptureError, capture_primary_left_half_data_url
 
     try:
-        return {"ok": True, "image": capture_primary_left_half_data_url()}
+        image = await run_in_threadpool(capture_primary_left_half_data_url)
+        return {"ok": True, "image": image}
     except ScreenCaptureError as e:
         raise HTTPException(503, str(e))
 

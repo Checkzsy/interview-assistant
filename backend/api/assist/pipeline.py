@@ -1001,6 +1001,58 @@ def _is_valid_device_id(value: Any) -> bool:
         return False
 
 
+def _rollback_failed_start(
+    group,
+    *,
+    main_capture_attempted: bool,
+    candidate_capture_attempted: bool,
+    recording_broadcast_sent: bool,
+) -> None:
+    global _interview_thread, _candidate_thread, _recording_group
+
+    session = group.session
+    with conversation_lock:
+        session.is_recording = False
+        session.is_paused = False
+        session.last_device_id = _UNSET_DEVICE_ID
+        session.last_candidate_mic_device_id = _UNSET_DEVICE_ID
+        session.capture_is_loopback = False
+
+    with _recording_lock:
+        group.stop_event.set()
+        group.pause_event.clear()
+        group.accept_results = False
+        if _recording_group is group:
+            _recording_group = None
+        if group.capture is not None and main_capture_attempted:
+            try:
+                _stop_capture_compat(group.capture, owner="assist", clear_queue=False)
+            except Exception:
+                _elog.warning("rollback main capture stop failed", exc_info=True)
+        if group.candidate_capture is not None and candidate_capture_attempted:
+            try:
+                _stop_capture_compat(
+                    group.candidate_capture,
+                    owner="assist-candidate",
+                    clear_queue=True,
+                )
+            except Exception:
+                _elog.warning("rollback candidate capture stop failed", exc_info=True)
+        group.candidate_thread = None
+        group.interview_thread = None
+        _interview_thread = None
+        _candidate_thread = None
+    _set_last_interviewer_runtime_snapshot(None)
+    _set_partial_transcription("")
+
+    if recording_broadcast_sent:
+        try:
+            broadcast({"type": "recording", "value": False})
+            broadcast({"type": "paused", "value": False})
+        except Exception:
+            _elog.warning("rollback broadcast failed", exc_info=True)
+
+
 def start_nonblocking(device_id: Optional[int] = None, candidate_mic_device_id: Optional[int] = None):
     global _interview_thread, _candidate_thread, _recording_group
     global _stop_event, _pause_event, _candidate_flush_event, _flush_stop_event, _flush_queue
@@ -1018,80 +1070,104 @@ def start_nonblocking(device_id: Optional[int] = None, candidate_mic_device_id: 
     session = group.session
     capture_is_loopback = bool(getattr(session, "capture_is_loopback", False))
     review_candidate_device_id: Optional[int] = None
+    main_capture_attempted = False
+    candidate_capture_attempted = False
+    recording_broadcast_sent = False
 
-    if device_id is not None:
-        capture_is_loopback = _device_is_loopback(device_id)
+    try:
+        if device_id is not None:
+            capture_is_loopback = _device_is_loopback(device_id)
 
-        audio_capture.start(device_id, owner="assist")
+            main_capture_attempted = True
+            audio_capture.start(device_id, owner="assist")
 
-        with conversation_lock:
-            session.last_device_id = int(device_id)
-            session.capture_is_loopback = capture_is_loopback
-        _ilog.info("INTERVIEW_START device=%s loopback=%s", device_id, capture_is_loopback)
-    else:
-        with conversation_lock:
-            session.last_device_id = _UNSET_DEVICE_ID
-            session.last_candidate_mic_device_id = _UNSET_DEVICE_ID
-            session.capture_is_loopback = False
-        _ilog.info("INTERVIEW_START no_device (written_exam_mode)")
-
-    with conversation_lock:
-        session.is_recording = True
-        session.is_paused = False
-
-    broadcast({"type": "recording", "value": True})
-    broadcast({"type": "paused", "value": False})
-
-    if device_id is not None:
-        _start_interview_worker_thread_if_needed()
-
-    cfg = get_config()
-    if (
-        device_id is not None
-        and candidate_mic_device_id is not None
-        and bool(getattr(cfg, "candidate_asr_enabled", False))
-        and int(candidate_mic_device_id) != int(device_id)
-    ):
-        try:
-            _candidate_audio_capture.start(
-                int(candidate_mic_device_id),
-                owner="assist-candidate",
-                mic_compatibility_mode=bool(getattr(cfg, "candidate_mic_compatibility_mode", True)),
-            )
             with conversation_lock:
-                session.last_candidate_mic_device_id = int(candidate_mic_device_id)
-            group = _current_recording_group()
-            _candidate_thread = threading.Thread(target=_candidate_worker, args=(group,), daemon=True)
-            group.candidate_thread = _candidate_thread
-            _candidate_thread.start()
-            review_candidate_device_id = int(candidate_mic_device_id)
-            _ilog.info("CANDIDATE_ASR_START device=%s", candidate_mic_device_id)
-        except Exception as exc:
+                session.last_device_id = int(device_id)
+                session.capture_is_loopback = capture_is_loopback
+            _ilog.info("INTERVIEW_START device=%s loopback=%s", device_id, capture_is_loopback)
+        else:
+            with conversation_lock:
+                session.last_device_id = _UNSET_DEVICE_ID
+                session.last_candidate_mic_device_id = _UNSET_DEVICE_ID
+                session.capture_is_loopback = False
+            _ilog.info("INTERVIEW_START no_device (written_exam_mode)")
+
+        with conversation_lock:
+            session.is_recording = True
+            session.is_paused = False
+
+        broadcast({"type": "recording", "value": True})
+        recording_broadcast_sent = True
+        broadcast({"type": "paused", "value": False})
+
+        if device_id is not None:
+            _start_interview_worker_thread_if_needed()
+
+        cfg = get_config()
+        if (
+            device_id is not None
+            and candidate_mic_device_id is not None
+            and bool(getattr(cfg, "candidate_asr_enabled", False))
+            and int(candidate_mic_device_id) != int(device_id)
+        ):
+            candidate_capture_attempted = True
+            try:
+                _candidate_audio_capture.start(
+                    int(candidate_mic_device_id),
+                    owner="assist-candidate",
+                    mic_compatibility_mode=bool(getattr(cfg, "candidate_mic_compatibility_mode", True)),
+                )
+                with conversation_lock:
+                    session.last_candidate_mic_device_id = int(candidate_mic_device_id)
+                _candidate_thread = threading.Thread(target=_candidate_worker, args=(group,), daemon=True)
+                group.candidate_thread = _candidate_thread
+                _candidate_thread.start()
+                review_candidate_device_id = int(candidate_mic_device_id)
+                _ilog.info("CANDIDATE_ASR_START device=%s", candidate_mic_device_id)
+            except Exception as exc:
+                try:
+                    _stop_capture_compat(
+                        group.candidate_capture,
+                        owner="assist-candidate",
+                        clear_queue=True,
+                    )
+                except Exception:
+                    _elog.warning("candidate capture rollback failed", exc_info=True)
+                group.candidate_thread = None
+                _candidate_thread = None
+                with conversation_lock:
+                    session.last_candidate_mic_device_id = _UNSET_DEVICE_ID
+                _elog.warning("CANDIDATE_ASR_START_FAIL device=%s err=%s", candidate_mic_device_id, exc)
+                broadcast(legacy_status_payload(
+                    "candidate_asr_status",
+                    loaded=False,
+                    loading=False,
+                    provider="off",
+                    error=str(exc)[:160],
+                    reason="mic_unavailable",
+                    safe_degraded=True,
+                ))
+        elif device_id is not None:
             with conversation_lock:
                 session.last_candidate_mic_device_id = _UNSET_DEVICE_ID
-            _elog.warning("CANDIDATE_ASR_START_FAIL device=%s err=%s", candidate_mic_device_id, exc)
-            broadcast(legacy_status_payload(
-                "candidate_asr_status",
-                loaded=False,
-                loading=False,
-                provider="off",
-                error=str(exc)[:160],
-                reason="mic_unavailable",
-                safe_degraded=True,
-            ))
-    elif device_id is not None:
-        with conversation_lock:
-            session.last_candidate_mic_device_id = _UNSET_DEVICE_ID
-        reason = "disabled" if not bool(getattr(cfg, "candidate_asr_enabled", False)) else "missing_or_same_device"
-        broadcast(legacy_status_payload("candidate_asr_status", loaded=False, loading=False, provider="off", reason=reason))
+            reason = "disabled" if not bool(getattr(cfg, "candidate_asr_enabled", False)) else "missing_or_same_device"
+            broadcast(legacy_status_payload("candidate_asr_status", loaded=False, loading=False, provider="off", reason=reason))
 
-    # 创建 review session（如果满足条件）
-    review_integration.on_assist_start(
-        interviewer_device_id=device_id,
-        candidate_device_id=review_candidate_device_id,
-        candidate_asr_enabled=bool(getattr(cfg, "candidate_asr_enabled", False)),
-        written_exam_mode=bool(getattr(cfg, "written_exam_mode", False)),
-    )
+        # 创建 review session（如果满足条件）
+        review_integration.on_assist_start(
+            interviewer_device_id=device_id,
+            candidate_device_id=review_candidate_device_id,
+            candidate_asr_enabled=bool(getattr(cfg, "candidate_asr_enabled", False)),
+            written_exam_mode=bool(getattr(cfg, "written_exam_mode", False)),
+        )
+    except Exception:
+        _rollback_failed_start(
+            group,
+            main_capture_attempted=main_capture_attempted,
+            candidate_capture_attempted=candidate_capture_attempted,
+            recording_broadcast_sent=recording_broadcast_sent,
+        )
+        raise
 
 
 def stop_interview_loop():
@@ -1965,18 +2041,42 @@ def _run_candidate_worker(group: _RecordingGroup):
     current_segment_id = ""
     last_partial_at = 0.0
     last_partial_text = ""
+    segment_asr_token = None
+    segment_asr_qa_id = None
+
+    def _candidate_asr_expectation():
+        with conversation_lock:
+            return (
+                getattr(session, "candidate_asr_token", None),
+                getattr(session, "candidate_asr_active_qa_id", "")
+                or getattr(session, "current_candidate_qa_id", ""),
+            )
 
     def _finalize_candidate_audio(final_audio, log_kind: str) -> None:
         nonlocal current_segment_id, last_partial_text, last_partial_at
+        nonlocal segment_asr_token, segment_asr_qa_id
         if not _group_is_current(group):
             return
+        expected_token = segment_asr_token
+        expected_qa_id = segment_asr_qa_id
+        if expected_token is None or expected_qa_id is None:
+            snapshot_token, snapshot_qa_id = _candidate_asr_expectation()
+            if expected_token is None:
+                expected_token = snapshot_token
+            if expected_qa_id is None:
+                expected_qa_id = snapshot_qa_id
         if final_audio is None or len(final_audio) <= AudioCapture.SAMPLE_RATE * 0.3:
             current_segment_id = ""
             last_partial_text = ""
             last_partial_at = 0.0
             with conversation_lock:
                 if hasattr(session, "mark_candidate_asr_idle"):
-                    session.mark_candidate_asr_idle()
+                    session.mark_candidate_asr_idle(
+                        expected_token=expected_token,
+                        expected_qa_id=expected_qa_id,
+                    )
+            segment_asr_token = None
+            segment_asr_qa_id = None
             return
         local_cfg = get_config()
         final_provider, final_model, final_language, final_allow_remote = _candidate_provider_config(local_cfg)
@@ -1985,7 +2085,17 @@ def _run_candidate_worker(group: _RecordingGroup):
             current_segment_id = ""
             last_partial_text = ""
             last_partial_at = 0.0
+            with conversation_lock:
+                if hasattr(session, "mark_candidate_asr_idle"):
+                    session.mark_candidate_asr_idle(
+                        expected_token=expected_token,
+                        expected_qa_id=expected_qa_id,
+                    )
+            segment_asr_token = None
+            segment_asr_qa_id = None
             return
+        target_qa_id = ""
+        busy_token = None
         try:
             with conversation_lock:
                 target_qa_id = (
@@ -1993,7 +2103,9 @@ def _run_candidate_worker(group: _RecordingGroup):
                     or getattr(session, "current_candidate_qa_id", "")
                 )
                 if hasattr(session, "mark_candidate_asr_busy"):
-                    session.mark_candidate_asr_busy(target_qa_id)
+                    busy_token = session.mark_candidate_asr_busy(target_qa_id)
+                if busy_token is None:
+                    busy_token = getattr(session, "candidate_asr_token", None)
             t0 = time.monotonic()
             text = transcribe_with_fallback(
                 final_audio,
@@ -2045,10 +2157,15 @@ def _run_candidate_worker(group: _RecordingGroup):
                 if _group_is_current(group):
                     with conversation_lock:
                         if hasattr(session, "mark_candidate_asr_idle"):
-                            session.mark_candidate_asr_idle()
+                            session.mark_candidate_asr_idle(
+                                expected_token=busy_token,
+                                expected_qa_id=target_qa_id,
+                            )
             current_segment_id = ""
             last_partial_text = ""
             last_partial_at = 0.0
+            segment_asr_token = None
+            segment_asr_qa_id = None
 
     try:
         while not group.stop_event.is_set() and _group_is_current(group):
@@ -2067,9 +2184,22 @@ def _run_candidate_worker(group: _RecordingGroup):
 
             cfg = get_config()
             if not bool(getattr(cfg, "candidate_asr_enabled", False)):
+                expected_token = segment_asr_token
+                expected_qa_id = segment_asr_qa_id
+                if expected_token is None or expected_qa_id is None:
+                    snapshot_token, snapshot_qa_id = _candidate_asr_expectation()
+                    if expected_token is None:
+                        expected_token = snapshot_token
+                    if expected_qa_id is None:
+                        expected_qa_id = snapshot_qa_id
                 with conversation_lock:
                     if hasattr(session, "mark_candidate_asr_idle"):
-                        session.mark_candidate_asr_idle()
+                        session.mark_candidate_asr_idle(
+                            expected_token=expected_token,
+                            expected_qa_id=expected_qa_id,
+                        )
+                segment_asr_token = None
+                segment_asr_qa_id = None
                 continue
 
             pending_audio = None
@@ -2085,12 +2215,17 @@ def _run_candidate_worker(group: _RecordingGroup):
                         speech_audio = flushed
             if getattr(vad, "has_pending_audio", False):
                 with conversation_lock:
-                    if hasattr(session, "mark_candidate_asr_busy"):
-                        session.mark_candidate_asr_busy()
                     target_qa_id = (
                         getattr(session, "candidate_asr_active_qa_id", "")
                         or getattr(session, "current_candidate_qa_id", "")
                     )
+                    busy_token = None
+                    if hasattr(session, "mark_candidate_asr_busy"):
+                        busy_token = session.mark_candidate_asr_busy(target_qa_id)
+                    if busy_token is None:
+                        busy_token = getattr(session, "candidate_asr_token", None)
+                segment_asr_token = busy_token
+                segment_asr_qa_id = target_qa_id
                 if not current_segment_id:
                     current_segment_id = f"cand-{int(time.time() * 1000)}"
                     last_partial_text = ""
@@ -2172,9 +2307,22 @@ def _run_candidate_worker(group: _RecordingGroup):
                 current_segment_id = ""
                 last_partial_text = ""
                 last_partial_at = 0.0
+                expected_token = segment_asr_token
+                expected_qa_id = segment_asr_qa_id
+                if expected_token is None or expected_qa_id is None:
+                    snapshot_token, snapshot_qa_id = _candidate_asr_expectation()
+                    if expected_token is None:
+                        expected_token = snapshot_token
+                    if expected_qa_id is None:
+                        expected_qa_id = snapshot_qa_id
                 with conversation_lock:
                     if hasattr(session, "mark_candidate_asr_idle"):
-                        session.mark_candidate_asr_idle()
+                        session.mark_candidate_asr_idle(
+                            expected_token=expected_token,
+                            expected_qa_id=expected_qa_id,
+                        )
+                segment_asr_token = None
+                segment_asr_qa_id = None
                 continue
 
             _finalize_candidate_audio(speech_audio, "FINAL")

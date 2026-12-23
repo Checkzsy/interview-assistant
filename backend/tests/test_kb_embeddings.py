@@ -97,6 +97,29 @@ def test_semantic_search_by_vector_returns_ranked_hits(tmp_path, monkeypatch):
     assert hits[0]["score"] > hits[1]["score"]
 
 
+def test_semantic_search_by_vector_skips_dimension_mismatch(tmp_path, monkeypatch):
+    store = _make_store(tmp_path, monkeypatch)
+    from services.kb.types import Chunk
+    doc_id = store.upsert_doc("a.md", mtime=1, size=1, loader="test", title=None)
+    store.replace_chunks(doc_id, [Chunk(section_path="a.md", text="x", ord=0)])
+    cid = store.get_chunk_rows(doc_id)[0]["id"]
+    store.save_embeddings({cid: [1.0, 0.0, 0.0]})
+
+    assert store.semantic_search_by_vector([1.0, 0.0], limit=2) == []
+
+
+def test_semantic_search_by_vector_skips_nonfinite_values(tmp_path, monkeypatch):
+    store = _make_store(tmp_path, monkeypatch)
+    from services.kb.types import Chunk
+    doc_id = store.upsert_doc("a.md", mtime=1, size=1, loader="test", title=None)
+    store.replace_chunks(doc_id, [Chunk(section_path="a.md", text="x", ord=0)])
+    cid = store.get_chunk_rows(doc_id)[0]["id"]
+    store.save_embeddings({cid: [float("nan"), 1.0]})
+
+    assert store.semantic_search_by_vector([1.0, 0.0], limit=2) == []
+    assert store.semantic_search_by_vector([float("inf"), 0.0], limit=2) == []
+
+
 def test_replace_chunks_clears_old_embeddings(tmp_path, monkeypatch):
     store = _make_store(tmp_path, monkeypatch)
     from services.kb.types import Chunk

@@ -25,37 +25,39 @@ import { api } from '@/lib/api'
 import { useInterviewStore } from '@/stores/configStore'
 import { useUiPrefsStore } from '@/stores/uiPrefsStore'
 import ApplicationsTable from './job-tracker/ApplicationsTable'
+import ApplicationReviewsModal from './job-tracker/ApplicationReviewsModal'
 
 const KanbanBoard = lazy(() => import('./job-tracker/KanbanBoard'))
 const OfferEditModal = lazy(() => import('./job-tracker/OfferEditModal'))
 import type { Application, Offer, Stage } from './job-tracker/types'
-import { parseApplication, parseOffer, parseReviewScore } from './job-tracker/types'
+import { parseApplication, parseOffer } from './job-tracker/types'
 import { isLightColorScheme } from '@/lib/colorScheme'
 import {
   ONGOING_STAGES,
   STAGE_LABELS,
-  StageBadge,
   isRejectedStage,
   isTerminalStage,
   TERMINAL_STAGES,
 } from './job-tracker/stageConfig'
+import type {
+  ApplicationReviewItem,
+  CreateNotice,
+  DetailIntent,
+  FocusFilter,
+} from './job-tracker/helpers'
+import {
+  describeCreateContinueAction,
+  describeCreateNotice,
+  describeCreateNoticeNextStep,
+  fromDateInput,
+  getFocusFilterForStage,
+  matchesFocusFilter,
+  parseApplicationResponse,
+  parseApplicationReviewItem,
+  sortApplicationReviewItems,
+} from './job-tracker/helpers'
 
 const SHOW_TERMINAL_STORAGE_KEY = 'ia-jobtracker-show-terminal'
-
-type ApplicationReviewItem = {
-  id: number
-  status: string
-  started_at: number | null
-  ended_at: number | null
-  title?: string | null
-  company?: string | null
-  role?: string | null
-  turn_count: number
-  avg_score: number | null
-  summary_preview?: string | null
-  updated_at: number | null
-  auto_sync_eligible?: boolean
-}
 
 type CreateApplicationDraft = {
   appliedAtInput: string
@@ -65,17 +67,6 @@ type CreateApplicationDraft = {
   stage: Stage
 }
 
-type FocusFilter = 'all' | 'active' | 'interview' | 'offer' | 'due' | 'rejected' | 'withdrawn'
-
-type CreateNotice = {
-  id: number
-  company: string
-  position: string
-  city: string
-  appliedAt: number | null
-  stage: string
-}
-
 type FocusNotice = {
   applicationId: number
   company: string
@@ -83,16 +74,10 @@ type FocusNotice = {
   openReviews: boolean
 }
 
-type DetailIntent = {
-  applicationId: number
-  mode: 'edit_core' | 'extras' | 'quick_progress'
-}
-
 type HeaderSnapshotTone = 'neutral' | 'blue' | 'amber' | 'green' | 'red'
 
 const PRIMARY_FOCUS_FILTERS: FocusFilter[] = ['active', 'due', 'interview', 'all']
 const COMPACT_PRIMARY_FILTERS_WITH_REJECTED: FocusFilter[] = ['active', 'due', 'rejected', 'all']
-const INTERVIEW_FOCUS_STAGES = new Set<string>(['written', 'interview1', 'interview2', 'interview3', 'hr'])
 
 function createInitialDraft(): CreateApplicationDraft {
   return {
@@ -102,74 +87,6 @@ function createInitialDraft(): CreateApplicationDraft {
     position: '',
     stage: 'applied',
   }
-}
-
-function parseApplicationResponse(
-  raw: Record<string, unknown>,
-  fallbackReviewSummary?: Application['review_summary'],
-): Application {
-  const parsed = parseApplication(raw)
-  const hasReviewSummary = raw.review_summary != null && typeof raw.review_summary === 'object'
-  if (!hasReviewSummary && fallbackReviewSummary) {
-    return { ...parsed, review_summary: fallbackReviewSummary }
-  }
-  return parsed
-}
-
-function parseFiniteNumber(value: unknown): number | null {
-  if (value == null) return null
-  if (typeof value === 'string' && value.trim() === '') return null
-  const parsed = Number(value)
-  return Number.isFinite(parsed) ? parsed : null
-}
-
-function parseNonNegativeCount(value: unknown): number {
-  return Math.max(0, Math.floor(parseFiniteNumber(value) ?? 0))
-}
-
-function parseOptionalBoolean(value: unknown): boolean | undefined {
-  if (typeof value === 'boolean') return value
-  if (typeof value === 'number') {
-    if (value === 1) return true
-    if (value === 0) return false
-  }
-  if (typeof value === 'string') {
-    const normalized = value.trim().toLowerCase()
-    if (['true', '1', 'yes', 'y', 'on'].includes(normalized)) return true
-    if (['false', '0', 'no', 'n', 'off'].includes(normalized)) return false
-  }
-  return undefined
-}
-
-function parseApplicationReviewItem(item: Record<string, unknown>): ApplicationReviewItem | null {
-  const id = parseFiniteNumber(item.id)
-  if (id == null) return null
-  return {
-    id,
-    status: String(item.status ?? ''),
-    started_at: parseFiniteNumber(item.started_at),
-    ended_at: parseFiniteNumber(item.ended_at),
-    title: item.title != null ? String(item.title) : null,
-    company: item.company != null ? String(item.company) : null,
-    role: item.role != null ? String(item.role) : null,
-    turn_count: parseNonNegativeCount(item.turn_count),
-    avg_score: parseReviewScore(item.avg_score),
-    summary_preview: item.summary_preview != null ? String(item.summary_preview) : null,
-    updated_at: parseFiniteNumber(item.updated_at),
-    auto_sync_eligible: parseOptionalBoolean(item.auto_sync_eligible),
-  }
-}
-
-function reviewItemSortTime(item: ApplicationReviewItem): number {
-  return item.ended_at ?? item.started_at ?? 0
-}
-
-function sortApplicationReviewItems(items: ApplicationReviewItem[]): ApplicationReviewItem[] {
-  return [...items].sort((a, b) => {
-    const byTime = reviewItemSortTime(b) - reviewItemSortTime(a)
-    if (byTime !== 0) return byTime
-    return b.id - a.id
-  })
 }
 
 function useCompactLayout(maxWidth = 640) {
@@ -203,116 +120,6 @@ function useCompactLayout(maxWidth = 640) {
   }, [maxWidth])
 
   return compact
-}
-
-function fromDateInput(value: string): number | null {
-  return value ? dayjs(value).startOf('day').unix() : null
-}
-
-function matchesFocusFilter(
-  app: Application,
-  focusFilter: FocusFilter,
-  offerByAppId: Map<number, Offer>,
-  dueSoonCutoff: number,
-): boolean {
-  const hasOffer = app.stage === 'offer' || offerByAppId.has(app.id)
-  switch (focusFilter) {
-    case 'active':
-      return !isTerminalStage(app.stage) && !hasOffer
-    case 'interview':
-      return ['written', 'interview1', 'interview2', 'interview3', 'hr'].includes(app.stage)
-    case 'offer':
-      return hasOffer
-    case 'due':
-      return !isTerminalStage(app.stage) && !hasOffer && app.next_followup_at != null && app.next_followup_at <= dueSoonCutoff
-    case 'rejected':
-      return isRejectedStage(app.stage)
-    case 'withdrawn':
-      return app.stage === 'withdrawn'
-    case 'all':
-    default:
-      return true
-  }
-}
-
-function getFocusFilterForStage(stage: string): FocusFilter {
-  if (isRejectedStage(stage)) return 'rejected'
-  if (stage === 'withdrawn') return 'withdrawn'
-  if (stage === 'offer') return 'offer'
-  if (INTERVIEW_FOCUS_STAGES.has(stage)) return 'interview'
-  return 'active'
-}
-
-function describeCreateNotice(notice: CreateNotice): { rail: string } {
-  const stageLabel = STAGE_LABELS[notice.stage] ?? notice.stage
-
-  if (isRejectedStage(notice.stage)) {
-    return {
-      rail: '已归到“挂了”',
-    }
-  }
-
-  if (notice.stage === 'withdrawn') {
-    return {
-      rail: '已归到“已放弃”',
-    }
-  }
-
-  if (notice.stage === 'offer') {
-    return {
-      rail: '已归到“Offer”',
-    }
-  }
-
-  if (INTERVIEW_FOCUS_STAGES.has(notice.stage)) {
-    return {
-      rail: '已归到“面试中”',
-    }
-  }
-
-  return {
-    rail: '已归到“进行中”',
-  }
-}
-
-function describeCreateNoticeNextStep(notice: CreateNotice): { title: string } {
-  if (isRejectedStage(notice.stage)) {
-    return {
-      title: '结果已记录',
-    }
-  }
-
-  if (notice.stage === 'withdrawn') {
-    return {
-      title: '已放弃',
-    }
-  }
-
-  if (notice.stage === 'offer') {
-    return {
-      title: '补 Offer 细节',
-    }
-  }
-
-  if (INTERVIEW_FOCUS_STAGES.has(notice.stage)) {
-    return {
-      title: '补跟进/待办',
-    }
-  }
-
-  return {
-    title: '补进度',
-  }
-}
-
-function describeCreateContinueAction(notice: CreateNotice): { label: string; mode: DetailIntent['mode'] } {
-  if (notice.stage === 'offer') {
-    return { label: '补 Offer', mode: 'extras' }
-  }
-  if (isTerminalStage(notice.stage)) {
-    return { label: '查看详情', mode: 'quick_progress' }
-  }
-  return { label: '补进度', mode: 'quick_progress' }
 }
 
 export default function JobTracker() {
@@ -1459,190 +1266,4 @@ function QuickCreatePanel({
       </div>
     </section>
   )
-}
-
-function ApplicationReviewsModal({
-  app,
-  items,
-  loading,
-  highlightedReviewId,
-  onClose,
-  onViewDetail,
-}: {
-  app: Application
-  items: ApplicationReviewItem[]
-  loading: boolean
-  highlightedReviewId?: number | null
-  onClose: () => void
-  onViewDetail: (sessionId: number) => void
-}) {
-  const colorScheme = useUiPrefsStore((s) => s.colorScheme)
-  const isLight = isLightColorScheme(colorScheme)
-  const latestReviewAt = items[0]?.ended_at ?? items[0]?.started_at ?? null
-  const latestScore = items[0]?.avg_score ?? null
-  const scoredCount = items.filter((item) => item.avg_score != null).length
-  const shortSampleCount = items.filter((item) => item.auto_sync_eligible === false).length
-  const closedStage = isTerminalStage(app.stage)
-  const latestReviewLabel = latestReviewAt != null
-    ? dayjs.unix(Math.floor(latestReviewAt)).format('YYYY-MM-DD HH:mm')
-    : '--'
-  const latestScoreLabel = latestScore != null ? latestScore.toFixed(1) : '未出分'
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-0 sm:p-4 backdrop-blur-md">
-      <div className="flex h-full w-full max-w-3xl flex-col overflow-hidden rounded-none border border-bg-hover bg-bg-secondary/95 shadow-2xl backdrop-blur-xl sm:h-auto sm:max-h-[82vh] sm:rounded-2xl animate-modal-pop-in">
-        <div className="flex items-start justify-between gap-3 border-b border-bg-hover px-5 py-3.5">
-          <div className="min-w-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <h3 className="text-sm font-bold text-text-primary">关联复盘</h3>
-              <StageBadge stage={app.stage} isLight={isLight} />
-            </div>
-            <p className="mt-1 truncate text-xs text-text-muted">
-              {app.company} · {app.position || '岗位'}
-              {app.city ? ` · ${app.city}` : ''}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            className="rounded-xl p-2 text-text-muted transition-all duration-150 active:scale-90 hover:bg-bg-hover hover:text-text-primary"
-            aria-label="关闭"
-          >
-            <X className="h-4 w-4" />
-          </button>
-        </div>
-        <div className="min-h-0 flex-1 overflow-y-auto p-3 sm:p-4">
-          {loading ? (
-            <div className="py-10 text-center text-sm text-text-muted">加载中...</div>
-          ) : items.length === 0 ? (
-            <div className="border-l border-bg-hover/80 py-2 pl-3">
-              <div className="text-sm font-semibold text-text-primary">暂无关联复盘</div>
-              <div className="mt-1 text-xs text-text-muted">
-                {closedStage ? '已结束，可手动补挂。' : '暂无复盘。'}
-              </div>
-            </div>
-          ) : (
-            <div className="space-y-3">
-              <div className="flex flex-col gap-1.5 border-b border-bg-hover/80 pb-3 lg:flex-row lg:items-center lg:justify-between">
-                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-text-muted">
-                  <span className="font-medium text-text-primary">{items.length} 场复盘</span>
-                  {shortSampleCount > 0 ? (
-                    <span>短样本 {shortSampleCount}</span>
-                  ) : null}
-                  <span>最近 {latestReviewLabel}</span>
-                </div>
-                <div className="flex flex-wrap items-center gap-3 text-xs text-text-muted">
-                  <span>最近得分 <span className="font-semibold text-text-primary">{latestScoreLabel}</span></span>
-                  <span>已出分 <span className="font-semibold text-text-primary">{scoredCount}</span></span>
-                </div>
-              </div>
-
-              <div>
-                {items.map((item, index) => {
-                  const reviewAt = item.ended_at ?? item.started_at
-                  const highlighted = highlightedReviewId != null && item.id === highlightedReviewId
-                  return (
-                    <div key={item.id} className="relative pl-6">
-                      {index < items.length - 1 ? (
-                        <div className="absolute left-[11px] top-8 h-[calc(100%-0.5rem)] w-px bg-bg-hover" aria-hidden />
-                      ) : null}
-                      <div className={`absolute left-0 top-5 h-3 w-3 rounded-full border-2 bg-bg-secondary ${
-                        highlighted ? 'border-accent-blue' : 'border-bg-hover'
-                      }`} aria-hidden />
-                      <div className="border-b border-bg-hover/70 py-3">
-                        <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-                          <div className="min-w-0">
-                            <div className="flex flex-wrap items-center gap-2">
-                              <div className="text-sm font-semibold text-text-primary">
-                                {item.title || item.company || item.role || `复盘 #${item.id}`}
-                              </div>
-                              <span className={`text-[11px] font-medium ${reviewStatusTone(item.status)}`}>
-                                {reviewStatusLabel(item.status)}
-                              </span>
-                              {highlighted ? (
-                                <span className="text-[11px] font-medium text-accent-blue">
-                                  当前这场
-                                </span>
-                              ) : null}
-                              {item.auto_sync_eligible === false ? (
-                                <span className="text-[11px] font-medium text-amber-500">
-                                  短样本
-                                </span>
-                              ) : null}
-                            </div>
-                            <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-text-muted">
-                              <span>{reviewAt != null ? dayjs.unix(Math.floor(reviewAt)).format('YYYY-MM-DD HH:mm') : '--'}</span>
-                              <span>{item.turn_count} 轮</span>
-                              <span>{item.role || app.position || '岗位未填写'}</span>
-                            </div>
-                            {item.summary_preview ? (
-                              <p className="mt-3 line-clamp-3 text-xs leading-relaxed text-text-secondary">{item.summary_preview}</p>
-                            ) : null}
-                          </div>
-                          <div className="flex shrink-0 items-center gap-3">
-                            <div className={`text-xs font-bold ${reviewScoreTone(item.avg_score)}`}>
-                              {item.avg_score != null ? item.avg_score.toFixed(1) : '未出分'}
-                            </div>
-                            <button
-                              type="button"
-                              onClick={() => onViewDetail(item.id)}
-                              className="rounded-md border border-accent-blue/25 bg-transparent px-3 py-2 text-xs font-medium text-accent-blue transition-colors hover:bg-accent-blue/5"
-                            >
-                              打开复盘
-                            </button>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-                  )
-                })}
-              </div>
-            </div>
-          )}
-        </div>
-      </div>
-    </div>
-  )
-}
-
-function reviewScoreTone(score: number | null) {
-  if (score == null) return 'text-text-muted'
-  if (score < 6) return 'text-yellow-500'
-  if (score >= 8) return 'text-green-500'
-  return 'text-blue-500'
-}
-
-function reviewStatusLabel(status: string) {
-  switch (status) {
-    case 'recording':
-      return '录制中'
-    case 'recorded':
-      return '待生成'
-    case 'analyzing':
-      return '分析中'
-    case 'completed':
-      return '已完成'
-    case 'partial_capture':
-      return '部分录制'
-    case 'analysis_failed':
-      return '分析失败'
-    default:
-      return status
-  }
-}
-
-function reviewStatusTone(status: string) {
-  switch (status) {
-    case 'completed':
-      return 'text-green-500'
-    case 'analysis_failed':
-      return 'text-red-500'
-    case 'analyzing':
-      return 'text-blue-500'
-    case 'partial_capture':
-      return 'text-yellow-500'
-    case 'recorded':
-      return 'text-amber-500'
-    default:
-      return 'text-text-muted'
-  }
 }

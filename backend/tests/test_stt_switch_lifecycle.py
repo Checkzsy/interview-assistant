@@ -357,6 +357,7 @@ def replay(monkeypatch, tmp_path):
     monkeypatch.setattr(ws_mod, "ws_clients", set())
     monkeypatch.setattr(ws_mod, "_loop", None)
     monkeypatch.setattr(ws_mod, "_msg_queue", None)
+    monkeypatch.setattr(ws_mod, "_shutting_down", False)
     monkeypatch.setattr(ws_mod, "is_auth_disabled", lambda: True)
 
     monkeypatch.setattr(main, "init_auth", lambda: "")
@@ -371,6 +372,7 @@ def replay(monkeypatch, tmp_path):
         monkeypatch.setattr(storage_module, "init_db", lambda: None)
     for name in ("init_background_workers", "shutdown_background_workers", "stop_translate_worker"):
         monkeypatch.setattr(main.assist, name, lambda: None)
+    monkeypatch.setattr(main, "shutdown_low_priority_lane", lambda: None)
     monkeypatch.setattr(main.assist, "init_translate_worker", lambda _broadcast: None)
     monkeypatch.setattr(importlib.import_module("services.storage.resume_history"), "restore_active_resume", lambda: False)
     monkeypatch.setattr(importlib.import_module("services.storage.paths"), "data_dir", lambda: str(tmp_path))

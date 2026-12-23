@@ -40,13 +40,22 @@ export default function ConfirmDialog({
   onConfirm,
   onCancel,
 }: Props) {
+  const dialogRef = useRef<HTMLDivElement | null>(null)
   const cancelRef = useRef<HTMLButtonElement | null>(null)
+  const previousActiveRef = useRef<HTMLElement | null>(null)
 
-  // 焦点默认落在「取消」：破坏性操作不应让回车误触发。
+  // 打开时记录触发元素，焦点默认落在「取消」；关闭或卸载时把焦点还回去。
   useEffect(() => {
     if (!open) return
+    previousActiveRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null
     const timer = window.setTimeout(() => cancelRef.current?.focus(), 0)
-    return () => window.clearTimeout(timer)
+    return () => {
+      window.clearTimeout(timer)
+      const previous = previousActiveRef.current
+      previousActiveRef.current = null
+      if (previous?.isConnected) previous.focus()
+    }
   }, [open])
 
   useEffect(() => {
@@ -55,6 +64,44 @@ export default function ConfirmDialog({
       if (event.key === 'Escape' && !busy) {
         event.stopPropagation()
         onCancel()
+        return
+      }
+      if (event.key !== 'Tab') return
+      const dialog = dialogRef.current
+      if (!dialog) return
+      const focusable = Array.from(
+        dialog.querySelectorAll<HTMLElement>(
+          [
+            'a[href]',
+            'button:not([disabled])',
+            'input:not([disabled]):not([type="hidden"])',
+            'select:not([disabled])',
+            'textarea:not([disabled])',
+            '[contenteditable]:not([contenteditable="false"])',
+            '[tabindex]:not([tabindex="-1"])',
+          ].join(','),
+        ),
+      ).filter(
+        (el) =>
+          !el.hasAttribute('disabled') &&
+          el.getAttribute('aria-hidden') !== 'true' &&
+          el.getAttribute('tabindex') !== '-1',
+      )
+      const first = focusable[0]
+      const last = focusable[focusable.length - 1]
+      if (!first || !last) {
+        event.preventDefault()
+        return
+      }
+      const active = document.activeElement
+      if (event.shiftKey) {
+        if (active === first || !dialog.contains(active)) {
+          event.preventDefault()
+          last.focus()
+        }
+      } else if (active === last || !dialog.contains(active)) {
+        event.preventDefault()
+        first.focus()
       }
     }
     window.addEventListener('keydown', onKeyDown)
@@ -81,6 +128,7 @@ export default function ConfirmDialog({
       }}
     >
       <div
+        ref={dialogRef}
         role="dialog"
         aria-modal="true"
         aria-labelledby="confirm-dialog-title"

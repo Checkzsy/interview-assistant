@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+import json
 import sys
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
@@ -127,3 +128,33 @@ def test_config_payload_model_health_fingerprint_changes_with_credentials():
     assert first != second
     assert "sk-first" not in first
     assert "sk-second" not in second
+
+
+def test_config_payload_redacts_speech_credentials_and_exposes_set_flags():
+    secrets = {
+        "doubao_stt_app_id": "app-id-secret-value",
+        "doubao_stt_access_token": "access-token-secret-value",
+        "doubao_stt_api_key": "doubao-api-key-secret-value",
+        "generic_stt_api_key": "generic-api-key-secret-value",
+        "generic_stt_custom_headers": '{"Authorization": "Bearer header-secret-value"}',
+    }
+    cfg = AppConfig(
+        doubao_stt_app_id=secrets["doubao_stt_app_id"],
+        doubao_stt_access_token=secrets["doubao_stt_access_token"],
+        doubao_stt_api_key=secrets["doubao_stt_api_key"],
+        generic_stt_api_key=secrets["generic_stt_api_key"],
+        generic_stt_custom_headers=secrets["generic_stt_custom_headers"],
+    )
+
+    payload = build_config_payload(cfg)
+    serialized = json.dumps(payload, ensure_ascii=False)
+
+    for field, secret in secrets.items():
+        assert payload[field] == ""
+        assert payload[f"{field}_set"] is True
+        assert secret not in serialized
+
+    default_payload = build_config_payload(AppConfig())
+    for field in secrets:
+        assert default_payload[field] == ""
+        assert default_payload[f"{field}_set"] is False

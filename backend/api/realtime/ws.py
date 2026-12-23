@@ -114,14 +114,19 @@ def _parse_seq(value) -> Optional[int]:
 
 
 _client_states: dict[WebSocket, _ClientState] = {}
+_broadcast_generation = 0
+_shutting_down = False
 
 
 def init_broadcast(loop: asyncio.AbstractEventLoop, queue: asyncio.Queue):
-    global _loop, _msg_queue, _broadcast_drop_count, _global_seq
+    global _loop, _msg_queue, _broadcast_drop_count, _global_seq, _shutting_down
+    global _broadcast_generation
     _loop = loop
     _msg_queue = queue
     _broadcast_drop_count = 0
     _global_seq = 0
+    _broadcast_generation += 1
+    _shutting_down = False
     _replay_buffer.clear()
 
 
@@ -147,10 +152,20 @@ async def _sender_loop(state: _ClientState):
 
 
 def _start_sender(state: _ClientState):
+    if _shutting_down or _client_states.get(state.ws) is not state:
+        return
     state.sender_task = asyncio.create_task(_sender_loop(state))
 
 
 async def _register_client(ws: WebSocket, *, protocol_v2: bool = False, start_sender: bool = True) -> _ClientState:
+    if _shutting_down:
+        try:
+            await asyncio.wait_for(
+                ws.close(code=status.WS_1001_GOING_AWAY), timeout=SEND_TIMEOUT
+            )
+        except Exception:
+            pass
+        raise WebSocketDisconnect()
     state = _ClientState(ws, protocol_v2=protocol_v2)
     _client_states[ws] = state
     ws_clients.add(ws)
@@ -160,21 +175,40 @@ async def _register_client(ws: WebSocket, *, protocol_v2: bool = False, start_se
     return state
 
 
+def _consume_task_exception(task: asyncio.Task):
+    if not task.cancelled():
+        task.exception()
+
+
 async def _stop_sender(state: _ClientState):
     # 先投哨兵让 sender 自然退出；await 有界，绝不能把断连卡死在这里。
     state.queue.close()
     task = state.sender_task
-    if task is None or task.done() or task is asyncio.current_task():
+    if task is None or task is asyncio.current_task():
+        return
+    if task.done():
+        if not task.cancelled():
+            task.exception()
         return
     try:
         await asyncio.wait_for(asyncio.shield(task), timeout=SEND_TIMEOUT)
+        return
     except asyncio.TimeoutError:
         _log.warning("WS sender did not exit after close sentinel; cancelling")
-        task.cancel()
     except asyncio.CancelledError:
+        if task.cancelled():
+            return
         raise
     except Exception:
-        pass
+        return
+    task.cancel()
+    done, _ = await asyncio.wait({task}, timeout=SEND_TIMEOUT)
+    if not done:
+        _log.warning("WS sender did not stop after cancellation")
+        task.add_done_callback(_consume_task_exception)
+        return
+    if not task.cancelled():
+        task.exception()
 
 
 async def _unregister_client(ws: WebSocket):
@@ -187,9 +221,10 @@ async def _unregister_client(ws: WebSocket):
 
 async def _close_client(ws: WebSocket, *, code: int, reason: Optional[str] = None):
     state = _client_states.pop(ws, None)
+    if state is None:
+        return
     ws_clients.discard(ws)
-    if state is not None:
-        await _stop_sender(state)
+    await _stop_sender(state)
     try:
         if reason is None:
             await asyncio.wait_for(ws.close(code=code), timeout=SEND_TIMEOUT)
@@ -201,8 +236,15 @@ async def _close_client(ws: WebSocket, *, code: int, reason: Optional[str] = Non
 
 async def shutdown_clients():
     """Close all active clients and cancel their sender tasks during app shutdown."""
-    for ws in list(_client_states):
-        await _close_client(ws, code=status.WS_1001_GOING_AWAY)
+    global _shutting_down
+    _shutting_down = True
+    clients = list(_client_states)
+    if not clients:
+        return
+    await asyncio.gather(
+        *(_close_client(ws, code=status.WS_1001_GOING_AWAY) for ws in clients),
+        return_exceptions=True,
+    )
 
 
 def _next_seq_event(data: dict) -> dict:
@@ -316,22 +358,37 @@ async def ws_heartbeat():
 
 def broadcast(data: dict):
     """Thread-safe broadcast to all connected WebSocket clients."""
-    if _loop is None or _msg_queue is None:
+    if _shutting_down:
         return
-    _loop.call_soon_threadsafe(_enqueue_broadcast, data)
+    loop = _loop
+    queue = _msg_queue
+    if loop is None or queue is None:
+        return
+    generation = _broadcast_generation
+    try:
+        loop.call_soon_threadsafe(_enqueue_broadcast, data, queue, generation)
+    except RuntimeError:
+        return
 
 
-def _enqueue_broadcast(data: dict):
+def _enqueue_broadcast(
+    data: dict,
+    queue: Optional[asyncio.Queue] = None,
+    generation: Optional[int] = None,
+):
     global _broadcast_drop_count
-    if _msg_queue is None:
+    target_queue = _msg_queue if queue is None else queue
+    if _shutting_down or target_queue is None or target_queue is not _msg_queue:
+        return
+    if generation is not None and generation != _broadcast_generation:
         return
     try:
-        _msg_queue.put_nowait(data)
+        target_queue.put_nowait(data)
     except asyncio.QueueFull:
         if _is_terminal_event(data):
             try:
-                _msg_queue.get_nowait()
-                _msg_queue.put_nowait(data)
+                target_queue.get_nowait()
+                target_queue.put_nowait(data)
                 return
             except (asyncio.QueueEmpty, asyncio.QueueFull):
                 pass

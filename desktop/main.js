@@ -1,6 +1,7 @@
 const { app, BrowserWindow, globalShortcut, Tray, Menu, nativeImage, ipcMain, screen, clipboard, shell } = require('electron');
 const { spawn } = require('child_process');
 const { createClipboardWatcher } = require('./clipboard-watch');
+const { createStartupReveal } = require('./startupWindow');
 const os = require('os');
 const path = require('path');
 const http = require('http');
@@ -114,6 +115,9 @@ let PORT = null;
 let SERVER_URL = null;
 
 let mainWindow = null;
+let startupWindow = null;
+let startupInProgress = false;
+let startupReveal = null;
 let overlayWindow = null;
 let tray = null;
 // 托管后端生命线：唯一有效的 child 引用、就绪标记、退出收敛都在这个控制器里。
@@ -545,9 +549,61 @@ function createTrayIcon() {
   return canvas;
 }
 
+function createStartupWindow() {
+  if (startupWindow && !startupWindow.isDestroyed()) return startupWindow;
+  const splash = new BrowserWindow({
+    width: 420,
+    height: 220,
+    frame: false,
+    resizable: false,
+    movable: false,
+    show: false,
+    center: true,
+    skipTaskbar: false,
+    backgroundColor: '#0f1115',
+    webPreferences: { contextIsolation: true, nodeIntegration: false },
+  });
+  startupWindow = splash;
+  splash.once('ready-to-show', () => {
+    if (!splash.isDestroyed()) splash.show();
+  });
+  splash.on('closed', () => {
+    if (startupWindow === splash) startupWindow = null;
+  });
+  splash.on('close', (event) => {
+    if (startupInProgress && !isQuitting && !splash._closing) event.preventDefault();
+  });
+  splash.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(`
+    <!doctype html><meta charset="utf-8"><style>
+      html,body{margin:0;width:100%;height:100%;background:#0f1115;color:#e2e8f0;font:16px system-ui,sans-serif}
+      body{display:grid;place-items:center;text-align:center}
+      p{margin:0}small{display:block;margin-top:10px;color:#94a3b8;font-size:12px}
+    </style><main><p>${APP_DISPLAY_NAME}</p><small>正在启动后台服务…</small></main>
+  `)}`).catch(() => {});
+  return splash;
+}
+
+function closeStartupWindow() {
+  const splash = startupWindow;
+  startupWindow = null;
+  if (!splash || splash.isDestroyed()) return;
+  splash._closing = true;
+  try {
+    splash.close();
+  } catch {
+    if (!splash.isDestroyed()) splash.destroy();
+  }
+}
+
 // 启动失败统一走这里：给用户一句可执行的提示，然后安全退出。
 function failStartup(reason) {
   console.error('Failed to start backend:', reason);
+  if (startupReveal) {
+    startupReveal.cancel();
+    startupReveal = null;
+  }
+  closeStartupWindow();
+  startupInProgress = false;
   // 启动失败可能发生在主窗创建之前；此时也必须让用户看到可理解的提示。
   // 固定文案，不拼接原始错误，避免泄露路径/令牌等细节。
   const { dialog } = require('electron');
@@ -645,19 +701,43 @@ function createWindow() {
     setTimeout(() => applyMainWindowProtection(mainWindow), 300);
   });
 
-  // 兜底：ready-to-show 因渲染异常没触发时，预热态不能永久锁住窗口可见性。
-  setTimeout(() => {
-    if (!mainWindow || mainWindow.isDestroyed() || !mainWindow._preheatPending) return;
-    mainWindow._preheatPending = false;
-    if (mainWindow.isVisible()) recenterWindowIfOffscreen(mainWindow);
-    openRevealGate();
-  }, 15000);
+  // 首帧闸门：启动完成前暂存的显示请求，待主窗安全可见后一次性放行。
+  const openRevealGate = () => {
+    bootstrapGate.open();
+    bootstrapGate.requestPending();
+  };
+
+  const loadMainWindow = () => {
+    const loading = mainWindow.loadURL(SERVER_URL);
+    if (!loading || typeof loading.catch !== 'function') return loading;
+    return loading.catch((error) => {
+      if (startupReveal) startupReveal.fail(error && error.message ? error.message : String(error));
+    });
+  };
+
+  startupReveal = createStartupReveal({
+    isWindows: () => isWindows,
+    isQuitting: () => isQuitting,
+    getMainWindow: () => mainWindow,
+    closeSplash: closeStartupWindow,
+    revealMain: () => revealMainWindowNow(),
+    openRevealGate,
+    failStartup,
+    prepareWindowsReveal: (win) => {
+      // 屏外预热：先在不可见区域 showInactive，让 DWM 在受保护状态下建立首帧合成层
+      applyMainWindowProtection(win);
+      win.showInactive();
+    },
+    setStartupInProgress: (value) => {
+      startupInProgress = value;
+    },
+  });
+  startupReveal.arm();
 
   // 仅当版本或前端构建指纹变化时清缓存：每次启动都清会丢掉
   // V8 code cache 与 HTTP 缓存，明显拖慢首屏。
   const cacheStatePath = path.join(app.getPath('userData'), WEB_CACHE_STAMP);
   const cacheFingerprint = computeBuildFingerprint(RUNTIME_PATHS.frontendDist);
-  const loadMainWindow = () => mainWindow.loadURL(SERVER_URL);
   if (shouldClearWebCache({ version: app.getVersion(), fingerprint: cacheFingerprint, statePath: cacheStatePath })) {
     mainWindow.webContents.session.clearCache()
       .then(() => recordWebCacheStamp({ version: app.getVersion(), fingerprint: cacheFingerprint, statePath: cacheStatePath }))
@@ -676,30 +756,8 @@ function createWindow() {
     scheduleUpdateCleanup();
   });
 
-  const openRevealGate = () => {
-    // 首帧已安全：放行此前暂存的「显示窗口」请求，之后请求即时执行。
-    bootstrapGate.open();
-    bootstrapGate.requestPending();
-  };
-
   mainWindow.once('ready-to-show', () => {
-    if (!mainWindow || mainWindow.isDestroyed()) return;
-    if (!isWindows) {
-      mainWindow.show();
-      openRevealGate();
-      return;
-    }
-    // 屏外预热：先在不可见区域 showInactive，让 DWM 在受保护状态下建立首帧合成层
-    applyMainWindowProtection(mainWindow);
-    mainWindow.showInactive();
-    setTimeout(() => {
-      if (!mainWindow || mainWindow.isDestroyed()) return;
-      applyMainWindowProtection(mainWindow);
-      recenterWindowIfOffscreen(mainWindow);
-      mainWindow._preheatPending = false;
-      mainWindow.focus();
-      openRevealGate();
-    }, 80);
+    if (startupReveal) startupReveal.onReadyToShow();
   });
 
   // Windows 下最小化 = 隐藏到托盘
@@ -1749,6 +1807,8 @@ app.on('before-quit', (event) => {
 });
 
 app.whenReady().then(async () => {
+  startupInProgress = true;
+  createStartupWindow();
   try {
     app.setName(APP_DISPLAY_NAME);
   } catch {
@@ -1812,6 +1872,7 @@ app.whenReady().then(async () => {
 });
 
 app.on('window-all-closed', () => {
+  if (startupWindow && !startupWindow.isDestroyed() && !mainWindow) return;
   app.quit();
 });
 
@@ -1820,6 +1881,12 @@ app.on('activate', () => {
 });
 
 app.on('will-quit', () => {
+  if (startupReveal) {
+    startupReveal.cancel();
+    startupReveal = null;
+  }
+  closeStartupWindow();
+  startupInProgress = false;
   overlayPassthroughController.setEnabled(false);
   shortcutRegistry.unregisterAll();
   if (overlayPositionSaveTimer) {

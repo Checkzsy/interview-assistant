@@ -26,6 +26,7 @@
     "files": [
       "bootstrap.js",
       "main.js",
+      "startupWindow.js",
       "preload.js",
       "singleInstance.js",
       "log-redact.js",

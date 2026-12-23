@@ -129,6 +129,33 @@ describe('SettingsDrawer', () => {
     expect(screen.getByText('语音链路')).toBeInTheDocument()
   })
 
+  it('yields its focus trap and Escape handler to a portaled modal above it', async () => {
+    render(<SettingsDrawer />)
+
+    const modelSelect = await screen.findByTestId('main-whisper-model')
+    fireEvent.change(modelSelect, { target: { value: 'tiny' } })
+    await waitFor(() => {
+      expect(screen.getAllByText('有未保存更改').length).toBeGreaterThan(0)
+    })
+
+    const portalModal = document.createElement('div')
+    portalModal.setAttribute('role', 'dialog')
+    portalModal.setAttribute('aria-modal', 'true')
+    const portalButton = document.createElement('button')
+    portalButton.textContent = 'portal action'
+    portalModal.appendChild(portalButton)
+    document.body.appendChild(portalModal)
+    portalButton.focus()
+
+    fireEvent.keyDown(portalButton, { key: 'Escape' })
+    expect(screen.queryByRole('dialog', { name: '关闭前放弃未保存的更改？' })).not.toBeInTheDocument()
+
+    fireEvent.keyDown(portalButton, { key: 'Tab' })
+    expect(document.activeElement).toBe(portalButton)
+
+    portalModal.remove()
+  })
+
   it('shows explicit unsaved sections in the drawer header', async () => {
     render(<SettingsDrawer />)
 

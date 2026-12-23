@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import asyncio
 import importlib
 import sys
+import threading
+import time
 from pathlib import Path
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
@@ -273,3 +276,146 @@ def test_mock_interview_package_exposes_init_db(tmp_path, monkeypatch):
     mock_interview_api.init_db()
 
     assert (tmp_path / "mock_interview.db").exists()
+
+
+def test_generate_question_concurrent_requests_do_not_duplicate_sequence(tmp_path, monkeypatch):
+    monkeypatch.setattr(mock_interview, "DB_PATH", str(tmp_path / "mock_interview.db"))
+    mock_interview.init_db()
+    session = mock_interview.create_session(role="后端开发", planned_question_count=1)
+
+    router = importlib.import_module("api.mock_interview.router")
+
+    class _Cfg:
+        kb_enabled = False
+
+        def __getattr__(self, _name):
+            return None
+
+    monkeypatch.setattr(router, "get_config", lambda: _Cfg())
+
+    barrier = threading.Barrier(2)
+    calls: list[dict] = []
+
+    def fake_generate_question(*, session, previous_questions, chat_json, **kwargs):
+        calls.append(session)
+        try:
+            barrier.wait(timeout=5)
+        except threading.BrokenBarrierError:
+            pass
+        return {
+            "question_text": f"并发出题 {len(calls)}",
+            "question_type": "general",
+            "skill_tags": ["并发"],
+        }
+
+    monkeypatch.setattr(router.mock_interview_llm, "generate_question", fake_generate_question)
+
+    async def run_concurrently():
+        return await asyncio.gather(
+            router.generate_question(session["id"]),
+            router.generate_question(session["id"]),
+            return_exceptions=True,
+        )
+
+    results = asyncio.run(run_concurrently())
+
+    assert len(calls) == 2
+    successes = [result for result in results if isinstance(result, dict)]
+    errors = [result for result in results if isinstance(result, BaseException)]
+    assert len(successes) == 1
+    assert successes[0]["seq"] == 1
+    assert len(errors) == 1
+    assert isinstance(errors[0], HTTPException)
+    assert errors[0].status_code == 409
+    assert errors[0].detail == "已达到本场计划题数"
+
+    detail = mock_interview.get_session_detail(session["id"])
+    assert detail["status"] == "in_progress"
+    assert [question["seq"] for question in detail["questions"]] == [1]
+
+
+def test_generate_question_keeps_event_loop_responsive(tmp_path, monkeypatch):
+    monkeypatch.setattr(mock_interview, "DB_PATH", str(tmp_path / "mock_interview.db"))
+    mock_interview.init_db()
+    session = mock_interview.create_session(role="后端开发", planned_question_count=1)
+
+    router = importlib.import_module("api.mock_interview.router")
+
+    class _Cfg:
+        kb_enabled = False
+
+        def __getattr__(self, _name):
+            return None
+
+    monkeypatch.setattr(router, "get_config", lambda: _Cfg())
+
+    def slow_generate_question(*, session, previous_questions, chat_json, **kwargs):
+        time.sleep(0.25)
+        return {
+            "question_text": "慢速模型出题",
+            "question_type": "general",
+            "skill_tags": ["异步"],
+        }
+
+    monkeypatch.setattr(router.mock_interview_llm, "generate_question", slow_generate_question)
+
+    async def scenario():
+        ticks = []
+        finished = asyncio.Event()
+
+        async def ticker():
+            while not finished.is_set():
+                ticks.append(1)
+                await asyncio.sleep(0.01)
+
+        ticker_task = asyncio.create_task(ticker())
+        await asyncio.sleep(0)
+        try:
+            result = await router.generate_question(session["id"])
+        finally:
+            finished.set()
+            await ticker_task
+        return result, len(ticks)
+
+    result, tick_count = asyncio.run(scenario())
+
+    assert result["seq"] == 1
+    assert tick_count >= 5
+
+
+def test_get_session_keeps_event_loop_responsive(tmp_path, monkeypatch):
+    monkeypatch.setattr(mock_interview, "DB_PATH", str(tmp_path / "mock_interview.db"))
+    mock_interview.init_db()
+    session = mock_interview.create_session(role="后端开发", planned_question_count=1)
+
+    router = importlib.import_module("api.mock_interview.router")
+    real_get_detail = mock_interview.get_session_detail
+
+    def slow_get_detail(session_id):
+        time.sleep(0.25)
+        return real_get_detail(session_id)
+
+    monkeypatch.setattr(mock_interview, "get_session_detail", slow_get_detail)
+
+    async def scenario():
+        ticks = []
+        finished = asyncio.Event()
+
+        async def ticker():
+            while not finished.is_set():
+                ticks.append(1)
+                await asyncio.sleep(0.01)
+
+        ticker_task = asyncio.create_task(ticker())
+        await asyncio.sleep(0)
+        try:
+            result = await router.get_session(session["id"])
+        finally:
+            finished.set()
+            await ticker_task
+        return result, len(ticks)
+
+    result, tick_count = asyncio.run(scenario())
+
+    assert result["id"] == session["id"]
+    assert tick_count >= 5

@@ -33,6 +33,71 @@ import {
 import SttGuideCard from './SttGuideCard'
 import { whisperModelOptionLabel, whisperModelPathHint, type WhisperModelState } from './whisperModelOptions'
 
+const KEEP_EXISTING_CREDENTIAL = '__IA_KEEP_EXISTING_API_KEY__'
+const CLEAR_EXISTING_CREDENTIAL = '__IA_CLEAR_EXISTING_API_KEY__'
+type SpeechCredentialField =
+  | 'doubao_stt_app_id'
+  | 'doubao_stt_access_token'
+  | 'doubao_stt_api_key'
+  | 'generic_stt_api_key'
+  | 'generic_stt_custom_headers'
+type SpeechCredentialFlags = Record<SpeechCredentialField, boolean>
+
+const SPEECH_CREDENTIAL_FIELDS: SpeechCredentialField[] = [
+  'doubao_stt_app_id',
+  'doubao_stt_access_token',
+  'doubao_stt_api_key',
+  'generic_stt_api_key',
+  'generic_stt_custom_headers',
+]
+
+const EMPTY_CREDENTIAL_FLAGS: SpeechCredentialFlags = {
+  doubao_stt_app_id: false,
+  doubao_stt_access_token: false,
+  doubao_stt_api_key: false,
+  generic_stt_api_key: false,
+  generic_stt_custom_headers: false,
+}
+
+function credentialFlagFromConfig(config: AppConfig, field: SpeechCredentialField): boolean {
+  const flag = config[`${field}_set` as keyof AppConfig]
+  const value = config[field] ?? ''
+  return flag === true || value.trim() !== ''
+}
+
+function speechCredentialFlagsFromConfig(config: AppConfig): SpeechCredentialFlags {
+  return {
+    doubao_stt_app_id: credentialFlagFromConfig(config, 'doubao_stt_app_id'),
+    doubao_stt_access_token: credentialFlagFromConfig(config, 'doubao_stt_access_token'),
+    doubao_stt_api_key: credentialFlagFromConfig(config, 'doubao_stt_api_key'),
+    generic_stt_api_key: credentialFlagFromConfig(config, 'generic_stt_api_key'),
+    generic_stt_custom_headers: credentialFlagFromConfig(config, 'generic_stt_custom_headers'),
+  }
+}
+
+function credentialInputValue(value: string): string {
+  return value === KEEP_EXISTING_CREDENTIAL || value === CLEAR_EXISTING_CREDENTIAL ? '' : value
+}
+
+function credentialValueFromConfig(value: string | undefined): string {
+  return credentialInputValue(value ?? '')
+}
+
+function credentialPayloadValue(value: string, configured: boolean): string {
+  if (value === CLEAR_EXISTING_CREDENTIAL) return CLEAR_EXISTING_CREDENTIAL
+  if (value.trim()) return value
+  return configured ? KEEP_EXISTING_CREDENTIAL : ''
+}
+
+function credentialFieldConfigured(value: string, configured: boolean): boolean {
+  return value !== CLEAR_EXISTING_CREDENTIAL && (configured || value.trim() !== '')
+}
+
+function credentialFlagAfterSave(value: string, wasConfigured: boolean): boolean {
+  if (value === CLEAR_EXISTING_CREDENTIAL) return false
+  return Boolean(value.trim()) || wasConfigured
+}
+
 function clampNumberInput(value: unknown, min: number, max: number, fallback: number): number {
   const parsed = Number(value)
   if (!Number.isFinite(parsed)) return fallback
@@ -119,15 +184,15 @@ function speechFormFromConfig(config: AppConfig): SpeechForm {
     whisper_model: config.whisper_model ?? DEFAULT_SPEECH_FORM.whisper_model,
     whisper_language: config.whisper_language ?? DEFAULT_SPEECH_FORM.whisper_language,
     whisper_preload: config.whisper_preload ?? DEFAULT_SPEECH_FORM.whisper_preload,
-    doubao_stt_app_id: config.doubao_stt_app_id ?? DEFAULT_SPEECH_FORM.doubao_stt_app_id,
-    doubao_stt_access_token: config.doubao_stt_access_token ?? DEFAULT_SPEECH_FORM.doubao_stt_access_token,
-    doubao_stt_api_key: config.doubao_stt_api_key ?? DEFAULT_SPEECH_FORM.doubao_stt_api_key,
+    doubao_stt_app_id: credentialValueFromConfig(config.doubao_stt_app_id),
+    doubao_stt_access_token: credentialValueFromConfig(config.doubao_stt_access_token),
+    doubao_stt_api_key: credentialValueFromConfig(config.doubao_stt_api_key),
     doubao_stt_resource_id: config.doubao_stt_resource_id ?? DEFAULT_SPEECH_FORM.doubao_stt_resource_id,
     doubao_stt_boosting_table_id: config.doubao_stt_boosting_table_id ?? DEFAULT_SPEECH_FORM.doubao_stt_boosting_table_id,
     generic_stt_api_base_url: config.generic_stt_api_base_url ?? DEFAULT_SPEECH_FORM.generic_stt_api_base_url,
-    generic_stt_api_key: config.generic_stt_api_key ?? DEFAULT_SPEECH_FORM.generic_stt_api_key,
+    generic_stt_api_key: credentialValueFromConfig(config.generic_stt_api_key),
     generic_stt_model: config.generic_stt_model ?? DEFAULT_SPEECH_FORM.generic_stt_model,
-    generic_stt_custom_headers: config.generic_stt_custom_headers ?? DEFAULT_SPEECH_FORM.generic_stt_custom_headers,
+    generic_stt_custom_headers: credentialValueFromConfig(config.generic_stt_custom_headers),
     candidate_asr_enabled: config.candidate_asr_enabled ?? DEFAULT_SPEECH_FORM.candidate_asr_enabled,
     candidate_stt_provider: config.candidate_stt_provider ?? DEFAULT_SPEECH_FORM.candidate_stt_provider,
     candidate_whisper_model: config.candidate_whisper_model ?? DEFAULT_SPEECH_FORM.candidate_whisper_model,
@@ -152,6 +217,23 @@ function speechFormFromConfig(config: AppConfig): SpeechForm {
 
 function speechFormSnapshot(value: SpeechForm): string {
   return JSON.stringify(value)
+}
+
+function scrubSavedSpeechCredentials(value: SpeechForm): SpeechForm {
+  const next = { ...value }
+  for (const field of SPEECH_CREDENTIAL_FIELDS) next[field] = ''
+  return next
+}
+
+function scrubMatchedSpeechCredentials(current: SpeechForm, submitted: SpeechForm): SpeechForm {
+  let next = current
+  for (const field of SPEECH_CREDENTIAL_FIELDS) {
+    if (current[field] === submitted[field] && current[field] !== '') {
+      if (next === current) next = { ...current }
+      next[field] = ''
+    }
+  }
+  return next
 }
 
 export default function SpeechTab() {
@@ -199,6 +281,10 @@ export default function SpeechTab() {
   const sttPreparation = useInterviewStore((s) => s.sttPreparation)
   const wsConnected = useInterviewStore((s) => s.wsConnected)
   const [form, setFormState] = useState<SpeechForm>(() => (config ? speechFormFromConfig(config) : DEFAULT_SPEECH_FORM))
+  const [credentialFlags, setCredentialFlags] = useState<SpeechCredentialFlags>(() => (
+    config ? speechCredentialFlagsFromConfig(config) : EMPTY_CREDENTIAL_FLAGS
+  ))
+  const credentialFlagsRef = useRef(credentialFlags)
   const [saving, setSaving] = useState(false)
   const [saveState, setSaveState] = useState<SaveState>('idle')
   const [saveError, setSaveError] = useState<string | null>(null)
@@ -224,6 +310,7 @@ export default function SpeechTab() {
   useSettingsDirtyRegistration('speech', dirty)
   formRef.current = form
   dirtyRef.current = dirty
+  credentialFlagsRef.current = credentialFlags
 
   const updateOp = useCallback((patch: Partial<SttLocalOp>): SttLocalOp | null => {
     const current = opRef.current
@@ -562,19 +649,45 @@ export default function SpeechTab() {
     setSaveError(null)
     try {
       const normalized = normalizeSpeechForm(submitted)
-      const savedResult: unknown = await updateConfigAndRefresh(normalized)
+      const flagsAtSave = credentialFlagsRef.current
+      const payload: SpeechForm = {
+        ...normalized,
+        doubao_stt_app_id: credentialPayloadValue(normalized.doubao_stt_app_id, flagsAtSave.doubao_stt_app_id),
+        doubao_stt_access_token: credentialPayloadValue(normalized.doubao_stt_access_token, flagsAtSave.doubao_stt_access_token),
+        doubao_stt_api_key: credentialPayloadValue(normalized.doubao_stt_api_key, flagsAtSave.doubao_stt_api_key),
+        generic_stt_api_key: credentialPayloadValue(normalized.generic_stt_api_key, flagsAtSave.generic_stt_api_key),
+        generic_stt_custom_headers: credentialPayloadValue(normalized.generic_stt_custom_headers, flagsAtSave.generic_stt_custom_headers),
+      }
+      const scrubbed = scrubSavedSpeechCredentials(normalized)
+      const savedResult: unknown = await updateConfigAndRefresh(payload)
       const savedVersion = speechConfigVersion(savedResult as AppConfig | null | undefined)
         || speechConfigVersion(useInterviewStore.getState().config)
       if (!mountedRef.current) {
-        return { ok: true, form: normalized, configVersion: savedVersion }
+        return { ok: true, form: scrubbed, configVersion: savedVersion }
       }
+      const savedFlags: SpeechCredentialFlags = {
+        doubao_stt_app_id: credentialFlagAfterSave(normalized.doubao_stt_app_id, flagsAtSave.doubao_stt_app_id),
+        doubao_stt_access_token: credentialFlagAfterSave(normalized.doubao_stt_access_token, flagsAtSave.doubao_stt_access_token),
+        doubao_stt_api_key: credentialFlagAfterSave(normalized.doubao_stt_api_key, flagsAtSave.doubao_stt_api_key),
+        generic_stt_api_key: credentialFlagAfterSave(normalized.generic_stt_api_key, flagsAtSave.generic_stt_api_key),
+        generic_stt_custom_headers: credentialFlagAfterSave(normalized.generic_stt_custom_headers, flagsAtSave.generic_stt_custom_headers),
+      }
+      credentialFlagsRef.current = savedFlags
+      setCredentialFlags(savedFlags)
       if (formEditSeqRef.current === editSeqAtStart) {
-        setFormState(normalized)
+        formRef.current = scrubbed
+        setFormState(scrubbed)
+      } else {
+        const merged = scrubMatchedSpeechCredentials(formRef.current, normalized)
+        if (merged !== formRef.current) {
+          formRef.current = merged
+          setFormState(merged)
+        }
       }
-      markSaved(normalized)
+      markSaved(scrubbed)
       setSaveState('saved')
       if (!silent) useInterviewStore.getState().setToastMessage('语音配置已保存')
-      return { ok: true, form: normalized, configVersion: savedVersion }
+      return { ok: true, form: scrubbed, configVersion: savedVersion }
     } catch (e: any) {
       const message = e?.message ?? '保存失败'
       if (mountedRef.current) {
@@ -652,6 +765,7 @@ export default function SpeechTab() {
 
   useEffect(() => {
     if (!config) return
+    setCredentialFlags(speechCredentialFlagsFromConfig(config))
     const incomingVersion = speechConfigVersion(config)
     const opVersion = opRef.current?.configVersion ?? ''
     if (opVersion !== '' && incomingVersion !== '' && incomingVersion !== opVersion) {
@@ -777,9 +891,40 @@ export default function SpeechTab() {
 
   const credentialConfigured = (provider: string): boolean => {
     if (provider === 'whisper') return true
-    if (provider === 'doubao') return !!(form.doubao_stt_api_key || (form.doubao_stt_app_id && form.doubao_stt_access_token))
-    if (provider === 'generic') return !!(form.generic_stt_api_base_url && form.generic_stt_api_key && form.generic_stt_model)
+    const hasCredential = (field: SpeechCredentialField): boolean => (
+      credentialFieldConfigured(form[field], credentialFlags[field])
+    )
+    if (provider === 'doubao') {
+      return hasCredential('doubao_stt_api_key') || (
+        hasCredential('doubao_stt_app_id') && hasCredential('doubao_stt_access_token')
+      )
+    }
+    if (provider === 'generic') {
+      return !!(
+        form.generic_stt_api_base_url
+        && form.generic_stt_model
+        && hasCredential('generic_stt_api_key')
+      )
+    }
     return false
+  }
+
+  const renderCredentialClear = (field: SpeechCredentialField, label: string) => {
+    const pending = form[field] === CLEAR_EXISTING_CREDENTIAL
+    if (!pending && !credentialFlags[field]) return null
+    return (
+      <button
+        type="button"
+        aria-label={pending ? `撤销清除 ${label}` : `清除已保存的 ${label}`}
+        onClick={() => setForm((prev) => ({
+          ...prev,
+          [field]: prev[field] === CLEAR_EXISTING_CREDENTIAL ? '' : CLEAR_EXISTING_CREDENTIAL,
+        }))}
+        className="shrink-0 rounded-md border border-border px-2 py-1 text-[11px] text-text-secondary transition-colors hover:border-border-light hover:text-text-primary"
+      >
+        {pending ? '撤销清除' : '清除已保存'}
+      </button>
+    )
   }
 
   const mainSttLabel = providerMeta[form.stt_provider]?.label ?? form.stt_provider
@@ -935,13 +1080,22 @@ export default function SpeechTab() {
         {form.stt_provider === 'doubao' && (
           <>
             <Field label="API Key（新版控制台）" hint="优先使用；火山引擎新版控制台 API Key 管理中获取">
-              <input type="text" value={form.doubao_stt_api_key} onChange={(e) => setForm({ ...form, doubao_stt_api_key: e.target.value })} placeholder="填入 API Key（UUID 格式）" className="input-field" />
+              <div className="flex items-center gap-2">
+                <input type="text" value={credentialInputValue(form.doubao_stt_api_key)} onChange={(e) => setForm({ ...form, doubao_stt_api_key: e.target.value })} placeholder="填入 API Key（UUID 格式）" className="input-field flex-1 min-w-0" />
+                {renderCredentialClear('doubao_stt_api_key', 'API Key（新版控制台）')}
+              </div>
             </Field>
             <Field label="App ID（旧版控制台）" hint="使用旧版控制台时填写，新版无需填">
-              <input type="text" value={form.doubao_stt_app_id} onChange={(e) => setForm({ ...form, doubao_stt_app_id: e.target.value })} placeholder="如：123456789" className="input-field" />
+              <div className="flex items-center gap-2">
+                <input type="text" value={credentialInputValue(form.doubao_stt_app_id)} onChange={(e) => setForm({ ...form, doubao_stt_app_id: e.target.value })} placeholder="如：123456789" className="input-field flex-1 min-w-0" />
+                {renderCredentialClear('doubao_stt_app_id', 'App ID（旧版控制台）')}
+              </div>
             </Field>
             <Field label="Access Token（旧版控制台）" hint="使用旧版控制台时填写，新版无需填">
-              <input type="text" value={form.doubao_stt_access_token} onChange={(e) => setForm({ ...form, doubao_stt_access_token: e.target.value })} placeholder="填入 Access Token" className="input-field" />
+              <div className="flex items-center gap-2">
+                <input type="text" value={credentialInputValue(form.doubao_stt_access_token)} onChange={(e) => setForm({ ...form, doubao_stt_access_token: e.target.value })} placeholder="填入 Access Token" className="input-field flex-1 min-w-0" />
+                {renderCredentialClear('doubao_stt_access_token', 'Access Token（旧版控制台）')}
+              </div>
             </Field>
             <Field label="Resource ID" hint="默认为流式语音识别 1.0 小时版">
               <input type="text" value={form.doubao_stt_resource_id} onChange={(e) => setForm({ ...form, doubao_stt_resource_id: e.target.value })} className="input-field" />
@@ -958,13 +1112,19 @@ export default function SpeechTab() {
               <input type="text" value={form.generic_stt_api_base_url} onChange={(e) => setForm({ ...form, generic_stt_api_base_url: e.target.value })} placeholder="https://.../v1" className="input-field" />
             </Field>
             <Field label="API Key" hint="Bearer token">
-              <input type="text" value={form.generic_stt_api_key} onChange={(e) => setForm({ ...form, generic_stt_api_key: e.target.value })} placeholder="填入 API Key" className="input-field" />
+              <div className="flex items-center gap-2">
+                <input type="text" value={credentialInputValue(form.generic_stt_api_key)} onChange={(e) => setForm({ ...form, generic_stt_api_key: e.target.value })} placeholder="填入 API Key" className="input-field flex-1 min-w-0" />
+                {renderCredentialClear('generic_stt_api_key', 'API Key')}
+              </div>
             </Field>
             <Field label="Model" hint="例如 whisper-1 / qwen-audio-asr / 供应商模型名">
               <input type="text" value={form.generic_stt_model} onChange={(e) => setForm({ ...form, generic_stt_model: e.target.value })} placeholder="模型名" className="input-field" />
             </Field>
             <Field label="自定义 Header（可选）" hint='JSON {"Key":"Value"} 或每行 Key: Value，追加到请求头'>
-              <textarea value={form.generic_stt_custom_headers} onChange={(e) => setForm({ ...form, generic_stt_custom_headers: e.target.value })} placeholder='{"X-Custom-Header": "value"}&#10;或&#10;X-Custom-Header: value' rows={3} className="input-field min-h-[66px] resize-y font-mono text-xs" />
+              <div className="flex items-start gap-2">
+                <textarea value={credentialInputValue(form.generic_stt_custom_headers)} onChange={(e) => setForm({ ...form, generic_stt_custom_headers: e.target.value })} placeholder='{"X-Custom-Header": "value"}&#10;或&#10;X-Custom-Header: value' rows={3} className="input-field min-h-[66px] flex-1 min-w-0 resize-y font-mono text-xs" />
+                {renderCredentialClear('generic_stt_custom_headers', '自定义 Header')}
+              </div>
             </Field>
           </>
         )}

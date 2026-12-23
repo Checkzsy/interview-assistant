@@ -335,6 +335,10 @@ class KBStore:
         import math
 
         q = list(vector)
+        if not q or any(
+            not isinstance(v, (int, float)) or not math.isfinite(v) for v in q
+        ):
+            return []
         q_norm = math.sqrt(sum(v * v for v in q)) or 1.0
         with self._connect() as conn:
             rows = conn.execute(
@@ -352,7 +356,12 @@ class KBStore:
                 vec = json.loads(r["vector_json"])
             except (json.JSONDecodeError, TypeError):
                 continue
-            if not vec:
+            if not isinstance(vec, list) or len(vec) != len(q):
+                continue
+            if any(
+                not isinstance(v, (int, float)) or not math.isfinite(v)
+                for v in vec
+            ):
                 continue
             dot = sum(a * b for a, b in zip(q, vec))
             norm = math.sqrt(sum(v * v for v in vec)) or 1.0

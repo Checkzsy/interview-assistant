@@ -38,7 +38,10 @@ from services.stt.factory import (
     whisper_engine_use,
     whisper_lease_revalidate,
 )
-from api.common.config_payload import build_config_payload
+from api.common.config_payload import (
+    build_config_payload,
+    resolve_speech_credential_updates,
+)
 from api.common.model_health import (
     get_model_health,
     get_model_health_snapshot,
@@ -487,6 +490,7 @@ def _apply_config_update(d: dict) -> None:
     """Serialize save + reconcile on one worker thread; run actions after unlock."""
     try:
         with config_update_transaction():
+            resolve_speech_credential_updates(d, get_config())
             update_config(d)
             actions = _reconcile_stt_preparation(defer=True)
     except BaseException:

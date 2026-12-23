@@ -126,6 +126,16 @@ function resolveActiveIndexForRows(rows: ModelRow[], activeOriginalIndex = 0) {
   return nextActiveIndex >= 0 ? nextActiveIndex : 0
 }
 
+function rebaseModelRowsToServer(currentRows: ModelRow[], serverRows: ModelRow[]): ModelRow[] {
+  const serverIndexById = new Map(serverRows.map((row, index) => [row.id, index]))
+  let nextUnsavedIndex = serverRows.length
+  return currentRows.map((row) => {
+    const serverIndex = serverIndexById.get(row.id)
+    const originalIndex = serverIndex ?? nextUnsavedIndex++
+    return row.originalIndex === originalIndex ? row : { ...row, originalIndex }
+  })
+}
+
 function buildQueueSnapshot(rows: ModelRow[], maxParallel: number, activeOriginalIndex = 0) {
   return {
     models: buildModelPayloadFromRows(rows),
@@ -205,9 +215,9 @@ export default function ModelsTab() {
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [expandedIdx, setExpandedIdx] = useState<number | null>(null)
-  const [testingIdx, setTestingIdx] = useState<number | null>(null)
-  const [testResults, setTestResults] = useState<Record<number, 'ok' | 'error' | 'checking'>>({})
-  const [probeResults, setProbeResults] = useState<Record<number, ModelProbeResult>>({})
+  const [testingRowId, setTestingRowId] = useState<string | null>(null)
+  const [testResults, setTestResults] = useState<Record<string, 'ok' | 'error' | 'checking'>>({})
+  const [probeResults, setProbeResults] = useState<Record<string, ModelProbeResult>>({})
   const [remoteModelLists, setRemoteModelLists] = useState<Record<string, RemoteModelListState>>({})
   const [maxP, setMaxP] = useState(2)
   const [healthChecking, setHealthChecking] = useState(false)
@@ -219,9 +229,29 @@ export default function ModelsTab() {
   const remoteModelRequestVersions = useRef<Record<string, number>>({})
   const remoteModelInFlightKeys = useRef<Record<string, string>>({})
   const savingRef = useRef(false)
-  const testingIdxRef = useRef<number | null>(null)
+  const testingRowIdRef = useRef<string | null>(null)
+  const serverRowIdsRef = useRef<string[]>([])
   const healthCheckingRef = useRef(false)
   const llmSavingRef = useRef(false)
+  const queueEditRevisionRef = useRef(0)
+  const llmEditRevisionRef = useRef(0)
+  const configSaveChainRef = useRef<Promise<unknown> | null>(null)
+
+  const markQueueEdited = () => {
+    queueEditRevisionRef.current += 1
+  }
+
+  const runOrderedConfigSave = (data: Record<string, unknown>) => {
+    const previous = configSaveChainRef.current
+    const task = previous
+      ? previous.catch(() => undefined).then(() => updateConfigAndRefresh(data))
+      : updateConfigAndRefresh(data)
+    configSaveChainRef.current = task
+    void task.catch(() => undefined).finally(() => {
+      if (configSaveChainRef.current === task) configSaveChainRef.current = null
+    })
+    return task
+  }
 
   const [llmForm, setLlmForm] = useState({
     temperature: DEFAULT_TEMPERATURE,
@@ -229,6 +259,10 @@ export default function ModelsTab() {
     think_mode: false,
     think_effort: 'off',
   })
+  const updateLlmForm = (next: typeof llmForm) => {
+    llmEditRevisionRef.current += 1
+    setLlmForm(next)
+  }
   const [llmSaving, setLlmSaving] = useState(false)
   const [queueSaveState, setQueueSaveState] = useState<SaveState>('idle')
   const [queueSaveError, setQueueSaveError] = useState<string | null>(null)
@@ -271,6 +305,7 @@ export default function ModelsTab() {
     try {
       const { models: full } = await api.getModelsFull()
       const rows = full.map(toModelRow)
+      serverRowIdsRef.current = rows.map((row) => row.id)
       const currentConfig = useInterviewStore.getState().config
       const nextMaxP = Math.min(8, Math.max(1, currentConfig?.max_parallel_answers ?? 2))
       setModelRows(rows)
@@ -332,6 +367,12 @@ export default function ModelsTab() {
     return () => window.clearTimeout(timer)
   }, [expandedIdx, modelRows.length])
 
+  useEffect(() => {
+    if (dragFrom !== null && dragFrom >= modelRows.length) {
+      setDragFrom(null)
+    }
+  }, [dragFrom, modelRows.length])
+
   const clearRemoteModelList = (rowId: string) => {
     remoteModelRequestVersions.current[rowId] = (remoteModelRequestVersions.current[rowId] ?? 0) + 1
     setRemoteModelLists((prev) => {
@@ -342,17 +383,17 @@ export default function ModelsTab() {
     })
   }
 
-  const clearModelProbeState = (idx: number) => {
+  const clearModelProbeState = (rowId: string) => {
     setTestResults((prev) => {
-      if (!(idx in prev)) return prev
+      if (!(rowId in prev)) return prev
       const next = { ...prev }
-      delete next[idx]
+      delete next[rowId]
       return next
     })
     setProbeResults((prev) => {
-      if (!(idx in prev)) return prev
+      if (!(rowId in prev)) return prev
       const next = { ...prev }
-      delete next[idx]
+      delete next[rowId]
       return next
     })
   }
@@ -362,9 +403,10 @@ export default function ModelsTab() {
     if (rowId && ('api_base_url' in patch || 'api_key' in patch)) {
       clearRemoteModelList(rowId)
     }
-    if ('model' in patch) {
-      clearModelProbeState(idx)
+    if ('model' in patch && rowId) {
+      clearModelProbeState(rowId)
     }
+    markQueueEdited()
     setModelRows((prev) =>
       prev.map((row, i) => (i === idx ? { ...row, model: { ...row.model, ...patch } } : row)),
     )
@@ -445,6 +487,8 @@ export default function ModelsTab() {
   const addModel = () => {
     const nextIdx = modelRows.length
     pendingFocusIdx.current = nextIdx
+    markQueueEdited()
+    setDragFrom(null)
     setModelRows((prev) => [
       ...prev,
       {
@@ -461,6 +505,8 @@ export default function ModelsTab() {
       useInterviewStore.getState().setToastMessage('至少保留一个模型')
       return
     }
+    markQueueEdited()
+    setDragFrom(null)
     setModelRows((prev) => prev.filter((_, i) => i !== idx))
     if (modelRows[idx]) clearRemoteModelList(modelRows[idx].id)
     setExpandedIdx(null)
@@ -470,13 +516,14 @@ export default function ModelsTab() {
 
   const resolveActiveIndex = () => {
     const activeOriginalIndex = config?.active_model ?? 0
-    const nextActiveIndex = modelRows.findIndex((row) => row.originalIndex === activeOriginalIndex)
+    const activeRowId = serverRowIdsRef.current[activeOriginalIndex]
+    const nextActiveIndex = activeRowId ? modelRowsRef.current.findIndex((row) => row.id === activeRowId) : -1
     return nextActiveIndex >= 0 ? nextActiveIndex : 0
   }
 
   const handleSaveModels = async (quiet = false, collapse = true, options?: { allowDuringAction?: boolean }) => {
     if (savingRef.current) return { ok: false as const, skipped: true as const }
-    if (!options?.allowDuringAction && (testingIdxRef.current !== null || healthCheckingRef.current)) {
+    if (!options?.allowDuringAction && (testingRowIdRef.current !== null || healthCheckingRef.current)) {
       return { ok: false as const, skipped: true as const }
     }
     const invalid = modelRows.find((row) => !row.model.name.trim())
@@ -490,11 +537,12 @@ export default function ModelsTab() {
     setSaving(true)
     setQueueSaveState('saving')
     setQueueSaveError(null)
+    const queueRevision = queueEditRevisionRef.current
+    const savedMaxP = maxP
     try {
       const savedActiveIndex = resolveActiveIndex()
-      const rowsToSave = modelRows.map((row, index) => ({
+      const rowsToSave = modelRows.map((row) => ({
         ...row,
-        id: `${index}:${row.model.name}:${row.model.model}:${row.model.api_base_url}`,
         model: {
           ...row.model,
           has_key: row.model.has_key || row.model.api_key.trim().length > 0,
@@ -505,16 +553,25 @@ export default function ModelsTab() {
         originalIndex: index,
         model: { ...row.model, api_key: '' },
       }))
-      await updateConfigAndRefresh({
+      await runOrderedConfigSave({
         models: buildModelPayload(rowsToSave),
         active_model: savedActiveIndex,
-        max_parallel_answers: maxP,
+        max_parallel_answers: savedMaxP,
       })
-      setModelRows(savedRows)
-      markQueueSaved(buildQueueSnapshot(savedRows, maxP, savedActiveIndex))
+      const editsMadeWhilePending = queueEditRevisionRef.current !== queueRevision
+      serverRowIdsRef.current = savedRows.map((row) => row.id)
+      if (!editsMadeWhilePending) {
+        setModelRows(savedRows)
+        modelRowsRef.current = savedRows
+        setProbeResults({})
+        if (collapse) setExpandedIdx(null)
+        markQueueSaved(buildQueueSnapshot(savedRows, savedMaxP, savedActiveIndex))
+      } else {
+        const rebasedRows = rebaseModelRowsToServer(modelRowsRef.current, savedRows)
+        setModelRows(rebasedRows)
+        modelRowsRef.current = rebasedRows
+      }
       setQueueSaveState('saved')
-      if (collapse) setExpandedIdx(null)
-      setProbeResults({})
       if (!quiet) {
         useInterviewStore.getState().setToastMessage('模型队列已保存')
       }
@@ -536,73 +593,110 @@ export default function ModelsTab() {
   }
 
   const handleTestModel = async (idx: number) => {
-    if (testingIdxRef.current !== null || healthCheckingRef.current || savingRef.current) return
-    if (modelRows[idx]?.model.enabled === false) {
+    if (testingRowIdRef.current !== null || healthCheckingRef.current || savingRef.current) return
+    const initialRow = modelRows[idx]
+    if (!initialRow) return
+    if (initialRow.model.enabled === false) {
       useInterviewStore.getState().setToastMessage('请先启用该模型，再测试连接')
       return
     }
-    testingIdxRef.current = idx
-    setTestingIdx(idx)
-    setTestResults((prev) => ({ ...prev, [idx]: 'checking' }))
+    const rowId = initialRow.id
+    testingRowIdRef.current = rowId
+    setTestingRowId(rowId)
+    setTestResults((prev) => ({ ...prev, [rowId]: 'checking' }))
+    const editRevisionAtStart = queueEditRevisionRef.current
+    const findCurrentRow = () => {
+      const currentIndex = modelRowsRef.current.findIndex((row) => row.id === rowId)
+      return currentIndex >= 0
+        ? { currentIndex, currentRow: modelRowsRef.current[currentIndex] }
+        : { currentIndex, currentRow: null }
+    }
     try {
       const saveResult = await handleSaveModels(true, false, { allowDuringAction: true })
+      const afterSave = findCurrentRow()
+      if (!afterSave.currentRow) return
       if (!saveResult.ok) {
-        setTestResults((prev) => ({ ...prev, [idx]: 'error' }))
-        useInterviewStore.getState().setModelHealth(idx, 'error', '请先修复模型配置保存失败的问题')
-        setExpandedIdx(idx)
+        setTestResults((prev) => ({ ...prev, [rowId]: 'error' }))
+        useInterviewStore
+          .getState()
+          .setModelHealth(afterSave.currentRow.originalIndex, 'error', '请先修复模型配置保存失败的问题')
+        setExpandedIdx(afterSave.currentIndex)
         return
       }
+      const savedRowIndex = saveResult.rows.findIndex((row) => row.id === rowId)
+      if (savedRowIndex < 0) return
       const baseRows = saveResult.rows
       const activeModelIndex = saveResult.activeModelIndex
-      const result = await api.probeModelCapabilities(idx)
-      setProbeResults((prev) => ({ ...prev, [idx]: result }))
+      const result = await api.probeModelCapabilities(savedRowIndex)
+      const afterProbe = findCurrentRow()
+      if (!afterProbe.currentRow) return
+      setProbeResults((prev) => ({ ...prev, [rowId]: result }))
       const status = result.ok ? 'ok' : 'error'
-      setTestResults((prev) => ({ ...prev, [idx]: status }))
-      useInterviewStore.getState().setModelHealth(idx, status, result.detail, result.latency_ms)
+      setTestResults((prev) => ({ ...prev, [rowId]: status }))
+      useInterviewStore.getState().setModelHealth(savedRowIndex, status, result.detail, result.latency_ms)
       if (result.ok) {
-        const nextRows = baseRows.map((row, i) =>
-          i === idx
-            ? {
-                ...row,
-                model: {
-                  ...row.model,
-                  supports_vision: result.supports_vision,
-                  supports_think: result.supports_think,
-                  think_enabled_params: result.think_params ?? {},
-                  think_disabled_params: result.think_disabled_params ?? {},
-                },
-              }
-            : row,
-        )
-        setModelRows(nextRows)
-        await updateConfigAndRefresh({
-          models: buildModelPayload(nextRows),
-          active_model: activeModelIndex,
-          max_parallel_answers: maxP,
-        })
-        markQueueSaved(buildQueueSnapshot(nextRows, maxP, activeModelIndex))
-        setQueueSaveState('saved')
-        const visionLabel = result.supports_vision ? '识图支持' : '识图未检测到'
-        const thinkLabel = result.supports_think ? `Think ${result.think_style || '支持'}` : 'Think 未检测到'
-        useInterviewStore.getState().setToastMessage(`连接可用，已自动更新：${visionLabel} · ${thinkLabel}`)
+        const editsMadeWhileTesting = queueEditRevisionRef.current !== editRevisionAtStart
+        if (!editsMadeWhileTesting) {
+          const nextRows = baseRows.map((row) =>
+            row.id === rowId
+              ? {
+                  ...row,
+                  model: {
+                    ...row.model,
+                    supports_vision: result.supports_vision,
+                    supports_think: result.supports_think,
+                    think_enabled_params: result.think_params ?? {},
+                    think_disabled_params: result.think_disabled_params ?? {},
+                  },
+                }
+              : row,
+          )
+          setModelRows(nextRows)
+          modelRowsRef.current = nextRows
+          const autoSaveRevision = queueEditRevisionRef.current
+          await runOrderedConfigSave({
+            models: buildModelPayload(nextRows),
+            active_model: activeModelIndex,
+            max_parallel_answers: maxP,
+          })
+          serverRowIdsRef.current = nextRows.map((row) => row.id)
+          const editsMadeDuringAutoSave = queueEditRevisionRef.current !== autoSaveRevision
+          if (editsMadeDuringAutoSave) {
+            const rebasedRows = rebaseModelRowsToServer(modelRowsRef.current, nextRows)
+            setModelRows(rebasedRows)
+            modelRowsRef.current = rebasedRows
+          }
+          if (!editsMadeDuringAutoSave) {
+            markQueueSaved(buildQueueSnapshot(nextRows, maxP, activeModelIndex))
+          }
+          setQueueSaveState('saved')
+          const visionLabel = result.supports_vision ? '识图支持' : '识图未检测到'
+          const thinkLabel = result.supports_think ? `Think ${result.think_style || '支持'}` : 'Think 未检测到'
+          useInterviewStore.getState().setToastMessage(`连接可用，已自动更新：${visionLabel} · ${thinkLabel}`)
+        } else {
+          useInterviewStore.getState().setToastMessage('连接可用，检测期间模型队列有修改，未自动应用探测结果')
+        }
       } else {
-        setExpandedIdx(idx)
+        setExpandedIdx(afterProbe.currentIndex)
         useInterviewStore.getState().setToastMessage(result.detail ? `连接失败：${result.detail}` : '连接失败')
       }
     } catch (e: any) {
       const detail = e?.message ?? '检测失败'
-      setTestResults((prev) => ({ ...prev, [idx]: 'error' }))
-      useInterviewStore.getState().setModelHealth(idx, 'error', detail)
-      setExpandedIdx(idx)
-      useInterviewStore.getState().setToastMessage(detail)
+      const current = findCurrentRow()
+      if (current.currentRow) {
+        setTestResults((prev) => ({ ...prev, [rowId]: 'error' }))
+        useInterviewStore.getState().setModelHealth(current.currentRow.originalIndex, 'error', detail)
+        setExpandedIdx(current.currentIndex)
+        useInterviewStore.getState().setToastMessage(detail)
+      }
     } finally {
-      testingIdxRef.current = null
-      setTestingIdx(null)
+      testingRowIdRef.current = null
+      setTestingRowId(null)
     }
   }
 
   const runHealthCheck = async () => {
-    if (healthCheckingRef.current || testingIdxRef.current !== null || savingRef.current) return
+    if (healthCheckingRef.current || testingRowIdRef.current !== null || savingRef.current) return
     healthCheckingRef.current = true
     setHealthChecking(true)
     try {
@@ -640,7 +734,9 @@ export default function ModelsTab() {
   }
 
   const moveToTop = (idx: number) => {
-    if (idx <= 0) return
+    if (idx <= 0 || idx >= modelRows.length) return
+    markQueueEdited()
+    setDragFrom(null)
     setModelRows((rows) => {
       const next = [...rows]
       const [item] = next.splice(idx, 1)
@@ -650,8 +746,10 @@ export default function ModelsTab() {
   }
 
   const moveToBottom = (idx: number) => {
+    if (idx < 0 || idx >= modelRows.length - 1) return
+    markQueueEdited()
+    setDragFrom(null)
     setModelRows((rows) => {
-      if (idx >= rows.length - 1) return rows
       const next = [...rows]
       const [item] = next.splice(idx, 1)
       next.push(item)
@@ -660,6 +758,10 @@ export default function ModelsTab() {
   }
 
   const onDragStart = (e: React.DragEvent, listIndex: number) => {
+    if (!Number.isInteger(listIndex) || listIndex < 0 || listIndex >= modelRowsRef.current.length) {
+      setDragFrom(null)
+      return
+    }
     setDragFrom(listIndex)
     e.dataTransfer.setData('text/plain', String(listIndex))
     e.dataTransfer.effectAllowed = 'move'
@@ -670,10 +772,17 @@ export default function ModelsTab() {
   }
   const onDrop = (e: React.DragEvent, dropIndex: number) => {
     e.preventDefault()
-    const from = parseInt(e.dataTransfer.getData('text/plain'), 10)
+    const rawFrom = e.dataTransfer.getData('text/plain')
+    const parsedFrom = rawFrom.trim() === '' ? Number.NaN : Number(rawFrom)
+    const from = Number.isInteger(parsedFrom) ? parsedFrom : dragFrom
     setDragFrom(null)
-    if (Number.isNaN(from) || from === dropIndex) return
+    const rowsLength = modelRowsRef.current.length
+    if (from === null || !Number.isInteger(from) || from < 0 || from >= rowsLength) return
+    if (!Number.isInteger(dropIndex) || dropIndex < 0 || dropIndex >= rowsLength) return
+    if (from === dropIndex) return
+    markQueueEdited()
     setModelRows((rows) => {
+      if (from < 0 || from >= rows.length || dropIndex < 0 || dropIndex >= rows.length) return rows
       const next = [...rows]
       const [item] = next.splice(from, 1)
       next.splice(dropIndex, 0, item)
@@ -687,10 +796,13 @@ export default function ModelsTab() {
     setLlmSaving(true)
     setLlmSaveState('saving')
     setLlmSaveError(null)
+    const llmRevision = llmEditRevisionRef.current
     try {
       const savedForm = normalizeLlmForm(llmForm)
-      await updateConfigAndRefresh(savedForm)
-      setLlmForm(savedForm)
+      await runOrderedConfigSave(savedForm)
+      if (llmEditRevisionRef.current === llmRevision) {
+        setLlmForm(savedForm)
+      }
       markLlmSaved(savedForm)
       setLlmSaveState('saved')
       useInterviewStore.getState().setToastMessage('LLM 参数已保存')
@@ -746,7 +858,7 @@ export default function ModelsTab() {
               <button
                 type="button"
                 onClick={runHealthCheck}
-                disabled={healthChecking || saving || testingIdx !== null || enabledCount === 0}
+                disabled={healthChecking || saving || testingRowId !== null || enabledCount === 0}
                 className="inline-flex items-center gap-1.5 px-3 py-2 rounded-lg bg-accent-blue/15 hover:bg-accent-blue/25 border border-accent-blue/30 text-accent-blue text-xs font-medium transition-colors disabled:opacity-50"
                 title={enabledCount === 0 ? '请先启用至少一个模型' : '只向已启用模型 API 发探测请求'}
               >
@@ -775,7 +887,12 @@ export default function ModelsTab() {
                 <button
                   key={v}
                   type="button"
-                  onClick={() => setMaxP(v)}
+                  onClick={() => {
+                    if (v !== maxP) {
+                      markQueueEdited()
+                      setMaxP(v)
+                    }
+                  }}
                   className={`min-w-[2.5rem] px-3 py-2 rounded-lg text-sm font-medium transition-all ${
                     maxP === v
                       ? 'bg-accent-blue text-white shadow-lg shadow-accent-blue/20'
@@ -801,11 +918,11 @@ export default function ModelsTab() {
               const m = row.model
               const isExpanded = expandedIdx === idx
               const keyHasValue = m.api_key.trim().length > 0 || m.has_key
-              const tr = testResults[idx]
+              const tr = testResults[row.id]
               const healthDetail = modelHealthDetail[row.originalIndex]?.trim()
               const on = m.enabled !== false
               const st = on ? (tr ?? modelHealth[row.originalIndex]) : undefined
-              const probe = probeResults[idx]
+              const probe = probeResults[row.id]
               const testFailureDetail = st === 'error' ? (probe?.detail || healthDetail || '').trim() : ''
               const keyLabel = keyHasValue ? '已填写' : '未配置'
               const healthTitle = healthDetail ? `模型连接详情：${healthDetail}` : undefined
@@ -1063,7 +1180,7 @@ export default function ModelsTab() {
                               <button
                                 type="button"
                                 onClick={() => handleTestModel(idx)}
-                                disabled={testingIdx !== null || healthChecking || saving || !on}
+                                disabled={testingRowId !== null || healthChecking || saving || !on}
                                 className="rounded-md border border-amber-400/30 bg-amber-400/10 px-1.5 py-0.5 text-[10px] font-medium text-amber-300 hover:bg-amber-400/15 disabled:opacity-50"
                                 title="重新保存配置并探测 Think 关闭参数"
                               >
@@ -1100,12 +1217,12 @@ export default function ModelsTab() {
                             <button
                               type="button"
                               onClick={() => handleTestModel(idx)}
-                              disabled={testingIdx !== null || healthChecking || saving || !on}
+                              disabled={testingRowId !== null || healthChecking || saving || !on}
                               className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-accent-blue/15 hover:bg-accent-blue/25 border border-accent-blue/30 text-accent-blue text-xs font-medium transition-colors disabled:opacity-60"
                               title={on ? '测试该模型连接' : '请先启用该模型'}
                             >
-                              {testingIdx === idx ? <Loader2 className="w-3 h-3 animate-spin" /> : <Zap className="w-3 h-3" />}
-                              {testingIdx === idx ? '测试中…' : '保存并测试'}
+                              {testingRowId === row.id ? <Loader2 className="w-3 h-3 animate-spin" /> : <Zap className="w-3 h-3" />}
+                              {testingRowId === row.id ? '测试中…' : '保存并测试'}
                             </button>
                             <button
                               type="button"
@@ -1132,7 +1249,7 @@ export default function ModelsTab() {
             <button
               type="button"
               onClick={() => void handleSaveModels()}
-              disabled={saving || testingIdx !== null || healthChecking}
+              disabled={saving || testingRowId !== null || healthChecking}
               className="w-full flex items-center justify-center gap-2 py-2.5 bg-accent-blue hover:bg-accent-blue/90 text-white text-sm font-medium rounded-xl transition-colors disabled:opacity-50"
             >
               <Save className="w-4 h-4" />
@@ -1163,7 +1280,7 @@ export default function ModelsTab() {
             aria-checked={llmForm.think_mode}
             onClick={() => {
               const next = !llmForm.think_mode
-              setLlmForm({ ...llmForm, think_mode: next, think_effort: next ? 'xhigh' : 'off' })
+              updateLlmForm({ ...llmForm, think_mode: next, think_effort: next ? 'xhigh' : 'off' })
             }}
             className={`relative h-7 w-11 rounded-full flex-shrink-0 transition-colors ${llmForm.think_mode ? 'bg-accent-green' : 'bg-bg-hover'}`}
           >
@@ -1179,7 +1296,7 @@ export default function ModelsTab() {
               max="2"
               value={llmForm.temperature}
               onChange={(e) => {
-                setLlmForm({
+                updateLlmForm({
                   ...llmForm,
                   temperature: clampNumberInput(e.target.value, 0, 2, DEFAULT_TEMPERATURE),
                 })
@@ -1195,7 +1312,7 @@ export default function ModelsTab() {
               max="32768"
               value={llmForm.max_tokens}
               onChange={(e) => {
-                setLlmForm({
+                updateLlmForm({
                   ...llmForm,
                   max_tokens: clampIntegerInput(e.target.value, 256, 32768, DEFAULT_MAX_TOKENS),
                 })

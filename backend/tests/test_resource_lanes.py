@@ -43,6 +43,51 @@ def test_resource_lane_rejects_when_running_and_queue_capacity_is_full():
     lane.shutdown()
 
 
+def test_resource_lane_shutdown_is_idempotent_and_cancels_queued_futures():
+    resource_lanes = importlib.import_module("core.resource_lanes")
+    entered = threading.Event()
+    release = threading.Event()
+    lane = resource_lanes.ResourceLane(
+        "test-shutdown",
+        max_workers=1,
+        max_pending=1,
+    )
+
+    def blocking_task():
+        entered.set()
+        release.wait(timeout=2)
+        return "done"
+
+    first = lane.submit(blocking_task)
+    assert entered.wait(timeout=1)
+    queued = lane.submit(lambda: "queued")
+
+    try:
+        lane.shutdown()
+        assert queued.cancelled()
+        lane.shutdown()
+        with pytest.raises(resource_lanes.ResourceLaneBusyError):
+            lane.submit(lambda: "after shutdown")
+        assert not first.cancelled()
+    finally:
+        release.set()
+
+    assert first.result(timeout=2) == "done"
+
+
+def test_shutdown_low_priority_lane_is_nonblocking(monkeypatch):
+    resource_lanes = importlib.import_module("core.resource_lanes")
+    calls: list[bool] = []
+
+    class StubLane:
+        def shutdown(self, *, wait: bool = True):
+            calls.append(wait)
+
+    monkeypatch.setattr(resource_lanes, "_low_priority_lane", StubLane())
+    resource_lanes.shutdown_low_priority_lane()
+    assert calls == [False]
+
+
 def test_model_health_checks_are_submitted_to_low_priority_lane(monkeypatch):
     model_health = importlib.import_module("api.common.model_health")
     submitted: list[tuple[object, tuple[object, ...]]] = []

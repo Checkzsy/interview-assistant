@@ -7,6 +7,30 @@ from core.config import (
 from services.storage.resume_history import get_filename_for_id
 
 
+KEEP_EXISTING_CREDENTIAL = "__IA_KEEP_EXISTING_API_KEY__"
+CLEAR_EXISTING_CREDENTIAL = "__IA_CLEAR_EXISTING_API_KEY__"
+
+SPEECH_CREDENTIAL_FIELDS = (
+    "doubao_stt_app_id",
+    "doubao_stt_access_token",
+    "doubao_stt_api_key",
+    "generic_stt_api_key",
+    "generic_stt_custom_headers",
+)
+
+
+def resolve_speech_credential_updates(updates: dict, cfg) -> None:
+    """Resolve keep/blank preserve and explicit-clear speech credential requests."""
+    for field in SPEECH_CREDENTIAL_FIELDS:
+        if field not in updates:
+            continue
+        value = updates[field]
+        if value == CLEAR_EXISTING_CREDENTIAL:
+            updates[field] = ""
+        elif value == KEEP_EXISTING_CREDENTIAL or not str(value or "").strip():
+            updates[field] = getattr(cfg, field, "") or ""
+
+
 def build_config_payload(cfg) -> dict:
     active_model = cfg.get_active_model()
     resume_active_history_id = getattr(cfg, "resume_active_history_id", None)
@@ -41,15 +65,26 @@ def build_config_payload(cfg) -> dict:
         "whisper_model": cfg.whisper_model,
         "whisper_language": cfg.whisper_language,
         "whisper_preload": cfg.whisper_preload,
-        "doubao_stt_app_id": cfg.doubao_stt_app_id or "",
-        "doubao_stt_access_token": cfg.doubao_stt_access_token or "",
-        "doubao_stt_api_key": getattr(cfg, "doubao_stt_api_key", "") or "",
+        "doubao_stt_app_id": "",
+        "doubao_stt_app_id_set": bool(str(cfg.doubao_stt_app_id or "").strip()),
+        "doubao_stt_access_token": "",
+        "doubao_stt_access_token_set": bool(str(cfg.doubao_stt_access_token or "").strip()),
+        "doubao_stt_api_key": "",
+        "doubao_stt_api_key_set": bool(
+            str(getattr(cfg, "doubao_stt_api_key", "") or "").strip()
+        ),
         "doubao_stt_resource_id": cfg.doubao_stt_resource_id or "",
         "doubao_stt_boosting_table_id": cfg.doubao_stt_boosting_table_id or "",
         "generic_stt_api_base_url": getattr(cfg, "generic_stt_api_base_url", "") or "",
-        "generic_stt_api_key": getattr(cfg, "generic_stt_api_key", "") or "",
+        "generic_stt_api_key": "",
+        "generic_stt_api_key_set": bool(
+            str(getattr(cfg, "generic_stt_api_key", "") or "").strip()
+        ),
         "generic_stt_model": getattr(cfg, "generic_stt_model", "") or "",
-        "generic_stt_custom_headers": getattr(cfg, "generic_stt_custom_headers", "") or "",
+        "generic_stt_custom_headers": "",
+        "generic_stt_custom_headers_set": bool(
+            str(getattr(cfg, "generic_stt_custom_headers", "") or "").strip()
+        ),
         "candidate_asr_enabled": bool(getattr(cfg, "candidate_asr_enabled", False)),
         "candidate_stt_provider": getattr(cfg, "candidate_stt_provider", "whisper") or "whisper",
         "candidate_whisper_model": getattr(cfg, "candidate_whisper_model", "") or "",

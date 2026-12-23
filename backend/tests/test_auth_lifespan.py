@@ -222,6 +222,7 @@ def test_lifespan_initializes_and_shuts_down_runtime(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(main.ws, "shutdown_clients", shutdown_clients)
     monkeypatch.setattr(main, "init_preparation_lane", lambda callback: events.append("preparation_started"))
     monkeypatch.setattr(main, "shutdown_preparation_lane", lambda: events.append("preparation_stopped"))
+    monkeypatch.setattr(main, "shutdown_low_priority_lane", lambda: events.append("resource_lane_stopped"))
     monkeypatch.setattr(main.assist, "init_background_workers", lambda: events.append("workers_started"))
     monkeypatch.setattr(
         main.assist,
@@ -261,12 +262,13 @@ def test_lifespan_initializes_and_shuts_down_runtime(monkeypatch: pytest.MonkeyP
         assert "thread_created:True:True" in events
         assert "resume_restored" in events
 
-    assert events[-8:] == [
+    assert events[-9:] == [
         "to_thread:shutdown",
         "interview_stopped",
         "workers_stopped",
         "translate_stopped",
         "preparation_stopped",
+        "resource_lane_stopped",
         "dispatcher_cancelled",
         "heartbeat_cancelled",
         "ws_shutdown",

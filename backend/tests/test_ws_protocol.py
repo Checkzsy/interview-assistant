@@ -28,6 +28,7 @@ def _isolated_ws_state(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(ws_mod, "_broadcast_drop_count", 0)
     monkeypatch.setattr(ws_mod, "_global_seq", 0)
     monkeypatch.setattr(ws_mod, "_replay_buffer", deque(maxlen=ws_mod.REPLAY_MAX))
+    monkeypatch.setattr(ws_mod, "_shutting_down", False)
 
 
 async def _wait_for(predicate, timeout: float = 2.0):
@@ -67,6 +68,47 @@ class GatedWS(FakeWS):
     async def send_json(self, data: dict):
         await self.gate.wait()
         self.sent.append(data)
+
+
+class StartedGatedWS(GatedWS):
+    def __init__(self):
+        super().__init__()
+        self.started = asyncio.Event()
+
+    async def send_json(self, data: dict):
+        self.started.set()
+        await super().send_json(data)
+
+
+class GatedCloseWS(FakeWS):
+    def __init__(self, started: list["GatedCloseWS"], gate: asyncio.Event):
+        super().__init__()
+        self.started = started
+        self.gate = gate
+
+    async def close(self, code: int = 1000, reason: str | None = None):
+        self.started.append(self)
+        await self.gate.wait()
+        await super().close(code, reason)
+
+
+class CancelOnceWS(StartedGatedWS):
+    def __init__(self):
+        super().__init__()
+        self.cancel_count = 0
+        self.release_after_cancel = asyncio.Event()
+
+    async def send_json(self, data: dict):
+        self.started.set()
+        try:
+            await self.gate.wait()
+        except asyncio.CancelledError:
+            self.cancel_count += 1
+            if self.cancel_count == 1:
+                await self.release_after_cancel.wait()
+                self.sent.append(data)
+                return
+            raise
 
 
 class FailingWS(FakeWS):
@@ -118,6 +160,137 @@ class ScriptedWS(FakeWS):
 
 def _fixed_snapshot() -> dict:
     return {"type": "init", "stt_loaded": False, "transcriptions": []}
+
+
+def test_unregister_awaits_sender_cancellation(monkeypatch: pytest.MonkeyPatch):
+    async def scenario():
+        ws = StartedGatedWS()
+        state = await ws_mod._register_client(ws)
+        state.queue.put_nowait({"type": "answer_chunk"})
+        await ws.started.wait()
+
+        await ws_mod._unregister_client(ws)
+
+        assert state.sender_task is not None
+        assert state.sender_task.done()
+        assert asyncio.all_tasks() == {asyncio.current_task()}
+
+    monkeypatch.setattr(ws_mod, "SEND_TIMEOUT", 0.01)
+    asyncio.run(scenario())
+
+
+def test_stop_sender_bounds_a_sender_that_swallows_cancellation(monkeypatch: pytest.MonkeyPatch):
+    async def scenario():
+        ws = CancelOnceWS()
+        state = await ws_mod._register_client(ws)
+        state.queue.put_nowait({"type": "answer_chunk"})
+        await ws.started.wait()
+
+        monkeypatch.setattr(ws_mod, "SEND_TIMEOUT", 0.01)
+        started = time.monotonic()
+        await ws_mod._stop_sender(state)
+        elapsed = time.monotonic() - started
+
+        assert elapsed < 0.1
+        assert state.sender_task is not None
+        assert not state.sender_task.done()
+        ws.release_after_cancel.set()
+        await asyncio.wait_for(state.sender_task, timeout=0.1)
+
+    asyncio.run(scenario())
+
+
+def test_shutdown_clients_closes_clients_concurrently_and_idempotently():
+    async def scenario():
+        gate = asyncio.Event()
+        started: list[GatedCloseWS] = []
+        clients = [GatedCloseWS(started, gate) for _ in range(3)]
+        for ws in clients:
+            await ws_mod._register_client(ws, start_sender=False)
+
+        first = asyncio.create_task(ws_mod.shutdown_clients())
+        await _wait_for(lambda: len(started) == len(clients))
+        second = asyncio.create_task(ws_mod.shutdown_clients())
+        gate.set()
+        await asyncio.gather(first, second)
+        await ws_mod.shutdown_clients()
+
+        assert all(ws.closed == [(1001, None)] for ws in clients)
+        assert not ws_mod.ws_clients
+        assert not ws_mod._client_states
+
+    asyncio.run(scenario())
+
+
+def test_registration_is_rejected_during_shutdown_and_init_resets_state():
+    async def scenario():
+        gate = asyncio.Event()
+        started: list[GatedCloseWS] = []
+        existing = GatedCloseWS(started, gate)
+        await ws_mod._register_client(existing, start_sender=False)
+
+        shutdown = asyncio.create_task(ws_mod.shutdown_clients())
+        await _wait_for(lambda: started == [existing])
+
+        late = FakeWS()
+        with pytest.raises(ws_mod.WebSocketDisconnect):
+            await ws_mod._register_client(late, start_sender=False)
+        assert late.closed == [(1001, None)]
+        assert late not in ws_mod.ws_clients
+        assert late not in ws_mod._client_states
+
+        gate.set()
+        await shutdown
+        assert existing.closed == [(1001, None)]
+
+        ws_mod.init_broadcast(asyncio.get_running_loop(), asyncio.Queue())
+        assert not ws_mod._shutting_down
+
+    asyncio.run(scenario())
+
+
+def test_broadcast_after_event_loop_closed_is_ignored():
+    async def initialize():
+        queue: asyncio.Queue = asyncio.Queue()
+        ws_mod.init_broadcast(asyncio.get_running_loop(), queue)
+        return queue
+
+    queue = asyncio.run(initialize())
+
+    ws_mod.broadcast({"type": "answer_chunk", "index": 0})
+    assert queue.empty()
+
+
+def test_broadcast_and_enqueue_after_shutdown_with_open_loop_are_ignored():
+    async def scenario():
+        queue: asyncio.Queue = asyncio.Queue()
+        ws_mod.init_broadcast(asyncio.get_running_loop(), queue)
+
+        await ws_mod.shutdown_clients()
+        ws_mod.broadcast({"type": "answer_chunk", "index": 0})
+        ws_mod._enqueue_broadcast({"type": "answer_chunk", "index": 1})
+        await asyncio.sleep(0)
+
+        assert queue.empty()
+
+    asyncio.run(scenario())
+
+
+def test_queued_broadcast_callback_cannot_enqueue_after_reinit():
+    async def scenario():
+        first_queue: asyncio.Queue = asyncio.Queue()
+        second_queue: asyncio.Queue = asyncio.Queue()
+        loop = asyncio.get_running_loop()
+        ws_mod.init_broadcast(loop, first_queue)
+
+        ws_mod.broadcast({"type": "answer_chunk", "index": 0})
+        ws_mod.init_broadcast(loop, second_queue)
+        await asyncio.sleep(0)
+
+        assert first_queue.empty()
+        assert second_queue.empty()
+
+    asyncio.run(scenario())
 
 
 def test_legacy_events_unchanged_and_v2_events_get_monotonic_seq():

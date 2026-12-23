@@ -59,10 +59,12 @@ class ResourceLane:
         future.add_done_callback(lambda _future: self._slots.release())
         return future
 
-    def shutdown(self, *, wait: bool = True) -> None:
+    def shutdown(self, *, wait: bool = False) -> None:
         with self._lock:
+            if self._shutdown:
+                return
             self._shutdown = True
-        self._executor.shutdown(wait=wait)
+        self._executor.shutdown(wait=wait, cancel_futures=True)
 
 
 _low_priority_lane = ResourceLane(
@@ -70,6 +72,10 @@ _low_priority_lane = ResourceLane(
     max_workers=env_int("IA_LOW_PRIORITY_WORKERS", 1, minimum=1),
     max_pending=env_int("IA_LOW_PRIORITY_MAX_PENDING", 8, minimum=0),
 )
+
+
+def shutdown_low_priority_lane(*, wait: bool = False) -> None:
+    _low_priority_lane.shutdown(wait=wait)
 
 
 def submit_low_priority_background(fn: Callable[..., T], *args: object, **kwargs: object) -> bool:
