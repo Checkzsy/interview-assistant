@@ -3,7 +3,12 @@ import react from '@vitejs/plugin-react'
 import path from 'path'
 
 function manualChunks(id: string) {
+  if (id.includes('vite/preload-helper')) return 'react-vendor'
   if (!id.includes('node_modules')) return
+
+  if (id.includes('/react/jsx-runtime') || id.includes('/react/jsx-dev-runtime')) {
+    return 'react-vendor'
+  }
 
   if (
     id.includes('react-syntax-highlighter')

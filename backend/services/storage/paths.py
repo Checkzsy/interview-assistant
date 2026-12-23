@@ -28,16 +28,30 @@ def sqlite_path(filename: str) -> str:
     new_p = os.path.join(d, filename)
     old_p = os.path.join(_BACKEND_ROOT, filename)
     if not os.path.isfile(new_p) and os.path.isfile(old_p):
+        moved: list[tuple[str, str]] = []
+        move_src, move_dst = old_p, new_p
         try:
-            os.replace(old_p, new_p)
             for ext in ("-wal", "-shm"):
-                o2 = old_p + ext
-                n2 = new_p + ext
-                if os.path.isfile(o2):
-                    try:
-                        os.replace(o2, n2)
-                    except OSError:
-                        pass
-        except OSError:
-            pass
+                move_src, move_dst = old_p + ext, new_p + ext
+                if os.path.isfile(move_src):
+                    os.replace(move_src, move_dst)
+                    moved.append((move_src, move_dst))
+            move_src, move_dst = old_p, new_p
+            os.replace(move_src, move_dst)
+            moved.append((move_src, move_dst))
+        except OSError as exc:
+            rollback_errors = []
+            for src, dst in reversed(moved):
+                try:
+                    os.replace(dst, src)
+                except OSError as rollback_exc:
+                    rollback_errors.append(
+                        f"{dst} to {src}: {rollback_exc}"
+                    )
+            message = (
+                f"Failed to migrate SQLite file from {move_src} to {move_dst}: {exc}"
+            )
+            if rollback_errors:
+                message += "; rollback failed for " + "; ".join(rollback_errors)
+            raise RuntimeError(message) from exc
     return new_p

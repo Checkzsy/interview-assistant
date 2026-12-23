@@ -27,3 +27,38 @@ def test_every_backend_test_file_runs_in_ci():
 def test_ci_list_only_references_existing_files():
     missing = sorted(name for name in _ci_test_files() if not (TESTS_DIR / name).exists())
     assert missing == [], f"ci.yml 引用了不存在的测试文件: {missing}"
+
+
+def test_every_desktop_test_file_runs_in_ci():
+    desktop_dir = ROOT / "desktop"
+    text = CI_YML.read_text(encoding="utf-8")
+    match = re.search(r"^\s*run: node --test (.+)$", text, re.MULTILINE)
+    assert match, "ci.yml 中未解析到 desktop node --test 清单"
+    listed = set(match.group(1).split())
+    actual = {path.name for path in desktop_dir.glob("*.test.js")}
+    missing = sorted(actual - listed)
+    stale = sorted(listed - actual)
+    assert missing == [], f"以下桌面测试未加入 ci.yml: {missing}"
+    assert stale == [], f"ci.yml 引用了不存在的桌面测试: {stale}"
+
+
+def test_backend_path_filter_covers_root_launchers():
+    text = CI_YML.read_text(encoding="utf-8")
+    match = re.search(
+        r"^            backend:\n((?:              - [^\n]+\n)+)",
+        text,
+        re.MULTILINE,
+    )
+    assert match, "ci.yml 中未解析到 backend 路径过滤器"
+    paths = set(re.findall(r"- '([^']+)'", match.group(1)))
+    expected = {
+        "backend/**",
+        "start.py",
+        "quick-start.py",
+        "quick_start.py",
+        "启动.bat",
+        "quick_start_hidden.cmd",
+        ".github/workflows/ci.yml",
+    }
+    missing = sorted(expected - paths)
+    assert missing == [], f"backend 路径过滤器遗漏: {missing}"

@@ -22,6 +22,14 @@ vi.mock('@/lib/api', () => ({
   getErrorMessage: (err: unknown, fallback: string) => err instanceof Error ? err.message : fallback,
 }))
 
+function createDeferred<T>() {
+  let resolve!: (value: T | PromiseLike<T>) => void
+  const promise = new Promise<T>((promiseResolve) => {
+    resolve = promiseResolve
+  })
+  return { promise, resolve }
+}
+
 const qa = {
   id: 'qa-1',
   question: '给定 n 个非负整数，计算能接多少雨水。',
@@ -352,6 +360,280 @@ describe('InterviewOverlay', () => {
     }
   })
 
+  it('skips duplicate prompt resize IPC calls until the computed bounds change', async () => {
+    const resizeOverlayWindow = vi.fn().mockResolvedValue({ ok: true, width: 260, height: 130 })
+    const scrollHeightSpy = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(118)
+    const scrollWidthSpy = vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockReturnValue(244)
+    ;(window as unknown as { electronAPI: unknown }).electronAPI = { resizeOverlayWindow }
+    useUiPrefsStore.setState({ interviewOverlayMode: 'prompt', interviewOverlayShowBg: false })
+    localStorage.setItem('ia_overlay_mode', 'prompt')
+    localStorage.setItem('ia_overlay_show_bg', '0')
+
+    try {
+      const { rerender } = render(<InterviewOverlay />)
+
+      await waitFor(() => {
+        expect(resizeOverlayWindow).toHaveBeenCalledWith({ width: 260, height: 130 })
+      })
+      expect(resizeOverlayWindow).toHaveBeenCalledTimes(1)
+
+      // Content changes that keep the same computed bounds must not repeat the IPC call.
+      act(() => {
+        useInterviewStore.setState({ qaPairs: [{ ...qa, answer: `${qa.answer}更新后的内容。` }] })
+      })
+      rerender(<InterviewOverlay />)
+      expect(resizeOverlayWindow).toHaveBeenCalledTimes(1)
+
+      scrollWidthSpy.mockReturnValue(300)
+      act(() => {
+        useInterviewStore.setState({ qaPairs: [{ ...qa, answer: `${qa.answer}再次更新。` }] })
+      })
+      rerender(<InterviewOverlay />)
+      await waitFor(() => {
+        expect(resizeOverlayWindow).toHaveBeenLastCalledWith({ width: 316, height: 130 })
+      })
+      expect(resizeOverlayWindow).toHaveBeenCalledTimes(2)
+    } finally {
+      scrollHeightSpy.mockRestore()
+      scrollWidthSpy.mockRestore()
+    }
+  })
+
+  it('coalesces rapid prompt resize changes into one animation frame', () => {
+    const resizeOverlayWindow = vi.fn().mockResolvedValue({ ok: true, width: 376, height: 130 })
+    const scrollHeightSpy = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(118)
+    const scrollWidthSpy = vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockReturnValue(244)
+    const frames = new Map<number, FrameRequestCallback>()
+    let nextFrameId = 1
+    const requestFrameSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
+      const id = nextFrameId++
+      frames.set(id, callback)
+      return id
+    })
+    const cancelFrameSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation((id) => {
+      frames.delete(id)
+    })
+    ;(window as unknown as { electronAPI: unknown }).electronAPI = { resizeOverlayWindow }
+    useUiPrefsStore.setState({ interviewOverlayMode: 'prompt', interviewOverlayShowBg: false })
+    localStorage.setItem('ia_overlay_mode', 'prompt')
+    localStorage.setItem('ia_overlay_show_bg', '0')
+    const flushFrames = () => {
+      const pending = [...frames.values()]
+      frames.clear()
+      act(() => { pending.forEach((callback) => callback(performance.now())) })
+    }
+
+    try {
+      render(<InterviewOverlay />)
+      expect(frames.size).toBe(1)
+      expect(resizeOverlayWindow).not.toHaveBeenCalled()
+
+      scrollWidthSpy.mockReturnValue(300)
+      act(() => {
+        useInterviewStore.setState({ qaPairs: [{ ...qa, answer: `${qa.answer}第一次更新。` }] })
+      })
+      scrollWidthSpy.mockReturnValue(360)
+      act(() => {
+        useInterviewStore.setState({ qaPairs: [{ ...qa, answer: `${qa.answer}第二次更新。` }] })
+      })
+
+      expect(frames.size).toBe(1)
+      expect(requestFrameSpy.mock.calls.length).toBeGreaterThanOrEqual(2)
+      expect(resizeOverlayWindow).not.toHaveBeenCalled()
+
+      flushFrames()
+
+      expect(resizeOverlayWindow).toHaveBeenCalledTimes(1)
+      expect(resizeOverlayWindow).toHaveBeenCalledWith({ width: 376, height: 130 })
+      expect(cancelFrameSpy).toHaveBeenCalled()
+    } finally {
+      requestFrameSpy.mockRestore()
+      cancelFrameSpy.mockRestore()
+      scrollHeightSpy.mockRestore()
+      scrollWidthSpy.mockRestore()
+    }
+  })
+
+  it('cancels a pending prompt resize frame on unmount', () => {
+    const resizeOverlayWindow = vi.fn().mockResolvedValue({ ok: true, width: 260, height: 130 })
+    const scrollHeightSpy = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(118)
+    const scrollWidthSpy = vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockReturnValue(244)
+    const frames = new Map<number, FrameRequestCallback>()
+    let nextFrameId = 1
+    const requestFrameSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((callback) => {
+      const id = nextFrameId++
+      frames.set(id, callback)
+      return id
+    })
+    const cancelFrameSpy = vi.spyOn(window, 'cancelAnimationFrame').mockImplementation((id) => {
+      frames.delete(id)
+    })
+    ;(window as unknown as { electronAPI: unknown }).electronAPI = { resizeOverlayWindow }
+    useUiPrefsStore.setState({ interviewOverlayMode: 'prompt', interviewOverlayShowBg: false })
+    localStorage.setItem('ia_overlay_mode', 'prompt')
+    localStorage.setItem('ia_overlay_show_bg', '0')
+
+    try {
+      const { unmount } = render(<InterviewOverlay />)
+      expect(frames.size).toBe(1)
+      const pendingId = [...frames.keys()][0]
+
+      unmount()
+
+      expect(cancelFrameSpy).toHaveBeenCalledWith(pendingId)
+      expect(frames.size).toBe(0)
+      expect(resizeOverlayWindow).not.toHaveBeenCalled()
+    } finally {
+      requestFrameSpy.mockRestore()
+      cancelFrameSpy.mockRestore()
+      scrollHeightSpy.mockRestore()
+      scrollWidthSpy.mockRestore()
+    }
+  })
+
+  it('does not keep a failed resize cached after prompt mode is left', async () => {
+    const lateResize = createDeferred<{ ok: boolean; skipped?: boolean; width?: number; height?: number }>()
+    const resizeOverlayWindow = vi.fn()
+      .mockImplementationOnce(() => lateResize.promise)
+      .mockResolvedValueOnce({ ok: true, width: 260, height: 130 })
+    const scrollHeightSpy = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(118)
+    const scrollWidthSpy = vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockReturnValue(244)
+    ;(window as unknown as { electronAPI: unknown }).electronAPI = { resizeOverlayWindow }
+    useUiPrefsStore.setState({ interviewOverlayMode: 'prompt', interviewOverlayShowBg: false })
+    localStorage.setItem('ia_overlay_mode', 'prompt')
+    localStorage.setItem('ia_overlay_show_bg', '0')
+
+    try {
+      const { rerender } = render(<InterviewOverlay />)
+      await waitFor(() => expect(resizeOverlayWindow).toHaveBeenCalledTimes(1))
+
+      act(() => {
+        useUiPrefsStore.setState({ interviewOverlayMode: 'focus' })
+      })
+      rerender(<InterviewOverlay />)
+      act(() => {
+        useUiPrefsStore.setState({ interviewOverlayMode: 'prompt' })
+      })
+      rerender(<InterviewOverlay />)
+
+      await waitFor(() => expect(resizeOverlayWindow).toHaveBeenCalledTimes(2))
+      expect(resizeOverlayWindow).toHaveBeenLastCalledWith({ width: 260, height: 130 })
+
+      await act(async () => {
+        lateResize.resolve({ ok: true, skipped: true })
+        await lateResize.promise
+      })
+      act(() => {
+        useInterviewStore.setState({
+          qaPairs: [{ ...qa, id: 'qa-1', answer: '同尺寸触发重渲染' }],
+          streamingIds: ['qa-1'],
+        })
+      })
+      rerender(<InterviewOverlay />)
+      expect(resizeOverlayWindow).toHaveBeenCalledTimes(2)
+    } finally {
+      scrollHeightSpy.mockRestore()
+      scrollWidthSpy.mockRestore()
+    }
+  })
+
+  it('ignores a stale skipped resize when bounds return to a newer cached size', async () => {
+    const lateResize = createDeferred<{ ok: boolean; skipped?: boolean; width?: number; height?: number }>()
+    const resizeOverlayWindow = vi.fn()
+      .mockImplementationOnce(() => lateResize.promise)
+      .mockResolvedValue({ ok: true, width: 260, height: 130 })
+    const scrollHeightSpy = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(118)
+    const scrollWidthSpy = vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockReturnValue(244)
+    ;(window as unknown as { electronAPI: unknown }).electronAPI = { resizeOverlayWindow }
+    useUiPrefsStore.setState({ interviewOverlayMode: 'prompt', interviewOverlayShowBg: false })
+    localStorage.setItem('ia_overlay_mode', 'prompt')
+    localStorage.setItem('ia_overlay_show_bg', '0')
+
+    try {
+      const { rerender } = render(<InterviewOverlay />)
+      await waitFor(() => expect(resizeOverlayWindow).toHaveBeenCalledTimes(1))
+      expect(resizeOverlayWindow).toHaveBeenNthCalledWith(1, { width: 260, height: 130 })
+
+      scrollWidthSpy.mockReturnValue(300)
+      act(() => {
+        useInterviewStore.setState({ qaPairs: [{ ...qa, answer: '尺寸 B' }], streamingIds: ['qa-1'] })
+      })
+      rerender(<InterviewOverlay />)
+      await waitFor(() => expect(resizeOverlayWindow).toHaveBeenCalledTimes(2))
+
+      scrollWidthSpy.mockReturnValue(244)
+      act(() => {
+        useInterviewStore.setState({ qaPairs: [{ ...qa, answer: '尺寸 A 再次出现' }], streamingIds: ['qa-1'] })
+      })
+      rerender(<InterviewOverlay />)
+      await waitFor(() => expect(resizeOverlayWindow).toHaveBeenCalledTimes(3))
+
+      await act(async () => {
+        lateResize.resolve({ ok: true, skipped: true })
+        await lateResize.promise
+      })
+      act(() => {
+        useInterviewStore.setState({ qaPairs: [{ ...qa, answer: '尺寸 A 后续更新' }], streamingIds: ['qa-1'] })
+      })
+      rerender(<InterviewOverlay />)
+      await waitFor(() => expect(resizeOverlayWindow).toHaveBeenCalledTimes(3))
+      expect(resizeOverlayWindow).toHaveBeenNthCalledWith(2, { width: 316, height: 130 })
+      expect(resizeOverlayWindow).toHaveBeenNthCalledWith(3, { width: 260, height: 130 })
+    } finally {
+      scrollHeightSpy.mockRestore()
+      scrollWidthSpy.mockRestore()
+    }
+  })
+
+  it('retries the same prompt bounds after the desktop skips or rejects the request', async () => {
+    const resizeOverlayWindow = vi.fn()
+      .mockResolvedValueOnce({ ok: true, skipped: true })
+      .mockResolvedValueOnce({ ok: false })
+      .mockResolvedValueOnce({ ok: true, width: 260, height: 130 })
+    const scrollHeightSpy = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(118)
+    const scrollWidthSpy = vi.spyOn(HTMLElement.prototype, 'scrollWidth', 'get').mockReturnValue(244)
+    ;(window as unknown as { electronAPI: unknown }).electronAPI = { resizeOverlayWindow }
+    useUiPrefsStore.setState({ interviewOverlayMode: 'prompt', interviewOverlayShowBg: false })
+    localStorage.setItem('ia_overlay_mode', 'prompt')
+    localStorage.setItem('ia_overlay_show_bg', '0')
+
+    try {
+      render(<InterviewOverlay />)
+
+      await waitFor(() => {
+        expect(resizeOverlayWindow).toHaveBeenCalledTimes(1)
+      })
+      expect(resizeOverlayWindow).toHaveBeenLastCalledWith({ width: 260, height: 130 })
+      await act(async () => { await Promise.resolve() })
+
+      act(() => {
+        useInterviewStore.setState({ qaPairs: [{ ...qa, answer: `${qa.answer}重试一。` }] })
+      })
+      await waitFor(() => {
+        expect(resizeOverlayWindow).toHaveBeenCalledTimes(2)
+      })
+      expect(resizeOverlayWindow).toHaveBeenLastCalledWith({ width: 260, height: 130 })
+      await act(async () => { await Promise.resolve() })
+
+      act(() => {
+        useInterviewStore.setState({ qaPairs: [{ ...qa, answer: `${qa.answer}重试二。` }] })
+      })
+      await waitFor(() => {
+        expect(resizeOverlayWindow).toHaveBeenCalledTimes(3)
+      })
+      expect(resizeOverlayWindow).toHaveBeenLastCalledWith({ width: 260, height: 130 })
+
+      act(() => {
+        useInterviewStore.setState({ qaPairs: [{ ...qa, answer: `${qa.answer}成功后不再重复。` }] })
+      })
+      await act(async () => { await Promise.resolve() })
+      expect(resizeOverlayWindow).toHaveBeenCalledTimes(3)
+    } finally {
+      scrollHeightSpy.mockRestore()
+      scrollWidthSpy.mockRestore()
+    }
+  })
+
   it('measures prompt height from its content instead of a stale tall scroll viewport', async () => {
     const resizeOverlayWindow = vi.fn().mockResolvedValue({ ok: true, width: 260, height: 92 })
     const scrollHeightSpy = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockImplementation(function () {
@@ -384,6 +666,8 @@ describe('InterviewOverlay', () => {
     })
     ;(window as unknown as { electronAPI: unknown }).electronAPI = { resizeOverlayWindow }
     useUiPrefsStore.setState({ interviewOverlayMode: 'prompt', interviewOverlayShowBg: false })
+    localStorage.setItem('ia_overlay_mode', 'prompt')
+    localStorage.setItem('ia_overlay_show_bg', '0')
     useInterviewStore.setState({
       qaPairs: [
         qa,
@@ -434,6 +718,9 @@ describe('InterviewOverlay', () => {
       interviewOverlayShowBg: false,
       interviewOverlayPromptMaxWidth: 700,
     })
+    localStorage.setItem('ia_overlay_mode', 'prompt')
+    localStorage.setItem('ia_overlay_show_bg', '0')
+    localStorage.setItem('ia_overlay_prompt_max_width', '700')
     useInterviewStore.setState({ qaPairs: [], streamingIds: [] })
 
     try {
@@ -741,6 +1028,57 @@ describe('InterviewOverlay', () => {
     expect(screen.getByText(/双指针/)).toBeInTheDocument()
     act(() => { tabListener?.('next') })
     expect(await screen.findByText(/return 0/)).toBeInTheDocument()
+  })
+
+  it('registers overlay IPC listeners once and unsubscribes them on unmount', () => {
+    const unsubFocus = vi.fn()
+    const unsubQuestion = vi.fn()
+    const unsubScroll = vi.fn()
+    const onFocusTabCommand = vi.fn((_listener: (direction: 'prev' | 'next') => void) => unsubFocus)
+    const onOverlayQuestionCommand = vi.fn((_listener: (direction: 'prev' | 'next') => void) => unsubQuestion)
+    const onOverlayScrollCommand = vi.fn(
+      (_listener: (payload: { target: 'answer' | 'question'; direction: 'up' | 'down' }) => void) => unsubScroll,
+    )
+    ;(window as unknown as { electronAPI: unknown }).electronAPI = {
+      onFocusTabCommand,
+      onOverlayQuestionCommand,
+      onOverlayScrollCommand,
+    }
+    useInterviewStore.setState({
+      qaPairs: [
+        { ...qa, id: 'qa-1', question: '第一题', answer: '第一题答案。' },
+        { ...qa, id: 'qa-2', question: '第二题', answer: '第二题答案。' },
+      ],
+      streamingIds: ['qa-2'],
+    })
+    useUiPrefsStore.setState({ interviewOverlayMode: 'focus', interviewOverlayShowBg: true })
+    localStorage.setItem('ia_overlay_mode', 'focus')
+    localStorage.setItem('ia_overlay_show_bg', '1')
+
+    const { rerender, unmount } = render(<InterviewOverlay />)
+    expect(onFocusTabCommand).toHaveBeenCalledTimes(1)
+    expect(onOverlayQuestionCommand).toHaveBeenCalledTimes(1)
+    expect(onOverlayScrollCommand).toHaveBeenCalledTimes(1)
+
+    // Streaming updates rerender the overlay; listeners must stay registered.
+    act(() => {
+      useInterviewStore.setState({
+        qaPairs: [
+          { ...qa, id: 'qa-1', question: '第一题', answer: '第一题答案。' },
+          { ...qa, id: 'qa-2', question: '第二题', answer: '第二题新答案。' },
+        ],
+        streamingIds: ['qa-2'],
+      })
+    })
+    rerender(<InterviewOverlay />)
+    expect(onFocusTabCommand).toHaveBeenCalledTimes(1)
+    expect(onOverlayQuestionCommand).toHaveBeenCalledTimes(1)
+    expect(onOverlayScrollCommand).toHaveBeenCalledTimes(1)
+
+    unmount()
+    expect(unsubFocus).toHaveBeenCalledTimes(1)
+    expect(unsubQuestion).toHaveBeenCalledTimes(1)
+    expect(unsubScroll).toHaveBeenCalledTimes(1)
   })
 
   it('keeps the active focus tab stable when a streaming heading label changes', async () => {

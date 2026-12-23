@@ -1,12 +1,14 @@
-import React from 'react'
+import React, { Suspense, lazy } from 'react'
 import ReactDOM from 'react-dom/client'
 import './lib/auth' // 抽取 URL 中的 ?t=<token>(必须先于其他 import 触发副作用)
 import App from './App'
-import InterviewOverlay from './components/InterviewOverlay'
-import MobileAnswerView from './components/MobileAnswerView'
 import { isMobileAnswerView } from './lib/mobileAnswerView'
 import { markStandalone } from './lib/wsLeader'
 import './index.css'
+
+// 独立视图按需加载其中的 Markdown/Prism 依赖，避免完整应用的入口预加载代码块渲染器。
+const InterviewOverlay = lazy(() => import('./components/InterviewOverlay'))
+const MobileAnswerView = lazy(() => import('./components/MobileAnswerView'))
 
 const isOverlayView = new URLSearchParams(window.location.search).get('overlay') === '1'
 // 手机答题视图：跳过完整 App 启动（含 /api/config），只挂载答题面板
@@ -18,6 +20,8 @@ if (isOverlayView) markStandalone()
 
 ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
-    {isOverlayView ? <InterviewOverlay /> : isAnswerView ? <MobileAnswerView /> : <App />}
+    <Suspense fallback={null}>
+      {isOverlayView ? <InterviewOverlay /> : isAnswerView ? <MobileAnswerView /> : <App />}
+    </Suspense>
   </React.StrictMode>,
 )

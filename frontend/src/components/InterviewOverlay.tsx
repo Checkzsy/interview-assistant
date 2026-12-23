@@ -166,6 +166,9 @@ export default function InterviewOverlay() {
   const questionScrollRef = useRef<HTMLDivElement | null>(null)
   const answerScrollRef = useRef<HTMLDivElement | null>(null)
   const answerAutoFollowRef = useRef(true)
+  const lastPromptResizeRef = useRef<string | null>(null)
+  const resizeCacheEpochRef = useRef(0)
+  const overlayScrollCommandRef = useRef<(payload: { target: 'answer' | 'question'; direction: 'up' | 'down' }) => void>(() => {})
   const updateAnswerAutoFollow = useCallback(() => {
     if (overlayMode === 'prompt' && !overlayPromptAutoFollow) {
       answerAutoFollowRef.current = false
@@ -176,22 +179,27 @@ export default function InterviewOverlay() {
     answerAutoFollowRef.current = el.scrollHeight - el.scrollTop - el.clientHeight <= 28
   }, [overlayMode, overlayPromptAutoFollow])
 
+  overlayScrollCommandRef.current = ({ target, direction }) => {
+    const element = target === 'answer'
+      ? answerScrollRef.current
+      : overlayMode === 'focus' ? questionScrollRef.current : null
+    if (!element) return
+    const maxScrollTop = Math.max(0, element.scrollHeight - element.clientHeight)
+    const step = Math.max(40, element.clientHeight / 3)
+    element.scrollTop = Math.max(
+      0,
+      Math.min(maxScrollTop, element.scrollTop + (direction === 'down' ? step : -step)),
+    )
+    // 手动滚动立即决定后续 chunk 是否吸附：>28px 离底停止跟随，否则沿用既有规则。
+    if (target === 'answer') updateAnswerAutoFollow()
+  }
+
   useEffect(() => {
-    return window.electronAPI?.onOverlayScrollCommand?.(({ target, direction }) => {
-      const element = target === 'answer'
-        ? answerScrollRef.current
-        : overlayMode === 'focus' ? questionScrollRef.current : null
-      if (!element) return
-      const maxScrollTop = Math.max(0, element.scrollHeight - element.clientHeight)
-      const step = Math.max(40, element.clientHeight / 3)
-      element.scrollTop = Math.max(
-        0,
-        Math.min(maxScrollTop, element.scrollTop + (direction === 'down' ? step : -step)),
-      )
-      // 手动滚动立即决定后续 chunk 是否吸附：>28px 离底停止跟随，否则沿用既有规则。
-      if (target === 'answer') updateAnswerAutoFollow()
+    const unsubscribe = window.electronAPI?.onOverlayScrollCommand?.((payload) => {
+      overlayScrollCommandRef.current(payload)
     })
-  }, [overlayMode, updateAnswerAutoFollow])
+    return () => { unsubscribe?.() }
+  }, [])
 
   useEffect(() => {
     answerAutoFollowRef.current = overlayMode !== 'prompt' || overlayPromptAutoFollow
@@ -207,7 +215,11 @@ export default function InterviewOverlay() {
   }, [answerText, activeFocusTab, isStreaming, overlayMode, overlayPromptAutoFollow])
 
   useLayoutEffect(() => {
-    if (!enabled || !overlayVisible || overlayMode !== 'prompt') return
+    if (!enabled || !overlayVisible || overlayMode !== 'prompt') {
+      resizeCacheEpochRef.current += 1
+      lastPromptResizeRef.current = null
+      return
+    }
     const el = answerScrollRef.current
     if (!el) return
     const contentEl = el.querySelector<HTMLElement>('.ov-answer-stack')
@@ -227,7 +239,25 @@ export default function InterviewOverlay() {
     const targetWidth = hasContent ? Math.min(overlayPromptMaxWidth, contentWidth + 16) : overlayPromptMaxWidth
     const nextWidth = Math.max(180, targetWidth)
     const nextHeight = Math.max(72, Math.min(420, contentHeight + 12))
-    window.electronAPI?.resizeOverlayWindow?.({ width: nextWidth, height: nextHeight })?.catch(() => {})
+    if (!window.electronAPI?.resizeOverlayWindow) return
+    const resizeKey = `${nextWidth}x${nextHeight}`
+    if (lastPromptResizeRef.current === resizeKey) return
+
+    const frameId = window.requestAnimationFrame(() => {
+      const requestEpoch = ++resizeCacheEpochRef.current
+      lastPromptResizeRef.current = resizeKey
+      const clearResizeCache = () => {
+        if (resizeCacheEpochRef.current === requestEpoch && lastPromptResizeRef.current === resizeKey) {
+          lastPromptResizeRef.current = null
+        }
+      }
+      window.electronAPI?.resizeOverlayWindow?.({ width: nextWidth, height: nextHeight })
+        ?.then((result) => {
+          if (!result?.ok || result.skipped) clearResizeCache()
+        })
+        .catch(clearResizeCache)
+    })
+    return () => { window.cancelAnimationFrame(frameId) }
   }, [activeVisionVerifyKey, answerText, enabled, fontSize, hasContent, maxLines, overlayMode, overlayAnswerSlice.text, overlayPromptMaxWidth, overlayVisible])
 
   const refreshShortcuts = useCallback(() => {
@@ -421,13 +451,24 @@ export default function InterviewOverlay() {
     })
   }, [displayedQa?.id, latestQa?.id, qaPairs])
 
-  useEffect(() => {
-    return window.electronAPI?.onFocusTabCommand?.((direction) => { moveFocusTab(direction) })
-  }, [moveFocusTab])
+  const moveFocusTabRef = useRef(moveFocusTab)
+  moveFocusTabRef.current = moveFocusTab
+  const moveOverlayQuestionRef = useRef(moveOverlayQuestion)
+  moveOverlayQuestionRef.current = moveOverlayQuestion
 
   useEffect(() => {
-    return window.electronAPI?.onOverlayQuestionCommand?.((direction) => { moveOverlayQuestion(direction) })
-  }, [moveOverlayQuestion])
+    const unsubscribe = window.electronAPI?.onFocusTabCommand?.((direction) => {
+      moveFocusTabRef.current(direction)
+    })
+    return () => { unsubscribe?.() }
+  }, [])
+
+  useEffect(() => {
+    const unsubscribe = window.electronAPI?.onOverlayQuestionCommand?.((direction) => {
+      moveOverlayQuestionRef.current(direction)
+    })
+    return () => { unsubscribe?.() }
+  }, [])
 
   if (!enabled) {
     return <div className="h-screen w-screen bg-transparent" />

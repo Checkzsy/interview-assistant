@@ -20,6 +20,7 @@ import { useShallow } from 'zustand/react/shallow'
 import { useInterviewStore } from '@/stores/configStore'
 import { useUiPrefsStore } from '@/stores/uiPrefsStore'
 import { api, getErrorMessage } from '@/lib/api'
+import { useAudioInputMonitor } from '@/hooks/useAudioInputMonitor'
 import { showExamOverlayPrompt } from '@/lib/examOverlay'
 import { ResumeMountInline } from '@/components/resume/ResumeMount'
 import { AudioDevicePicker } from './control-bar/AudioDevicePicker'
@@ -118,10 +119,15 @@ export default function ControlBar() {
   const [asking, setAsking] = useState(false)
   const [refreshingDevices, setRefreshingDevices] = useState(false)
   const [testingOutput, setTestingOutput] = useState(false)
-  const [testingInput, setTestingInput] = useState(false)
-  const [inputMeterOpen, setInputMeterOpen] = useState(false)
-  const [inputLevel, setInputLevel] = useState<{ level_pct: number; rms: number; peak: number; has_signal: boolean; error?: string | null } | null>(null)
   const [error, setError] = useState<string | null>(null)
+  const {
+    testingInput,
+    inputMeterOpen,
+    inputLevel,
+    inputLevelPct,
+    handleOpenInputMeter,
+    handleCloseInputMeter,
+  } = useAudioInputMonitor({ selectedCandidateMic, isRecording, isPaused, setError })
   const [serverScreenLoading, setServerScreenLoading] = useState(false)
   const serverScreenAskRef = useRef(false)
 
@@ -168,9 +174,6 @@ export default function ControlBar() {
   const cancelledSettleTimerRef = useRef<number | null>(null)
   const refreshingDevicesRef = useRef(false)
   const testingOutputRef = useRef(false)
-  const testingInputRef = useRef(false)
-  const inputMonitorStartSeqRef = useRef(0)
-  const selectedCandidateMicRef = useRef<number | null>(null)
   const [quickPrompts, setQuickPrompts] = useState<string[]>(getQuickPrompts)
   const [quickPromptRecent, setQuickPromptRecent] = useState<Record<string, number>>(readQuickPromptRecent)
   const orderedQuickPrompts = useMemo(
@@ -205,7 +208,6 @@ export default function ControlBar() {
 
   const selectedIsLoopback = devices.find((d) => d.id === selectedDevice)?.is_loopback ?? false
   const selectedCandidateDevice = devices.find((d) => d.id === selectedCandidateMic) ?? null
-  selectedCandidateMicRef.current = selectedCandidateMic
   const selectedCandidateIsMic = selectedCandidateDevice?.is_loopback === false
   const candidateCaptureEnabled = config?.candidate_asr_enabled ?? false
   const candidateMicMatchesMeetingAudio = Boolean(
@@ -256,39 +258,6 @@ export default function ControlBar() {
     const mic = candidateMicDevices.find((d) => d.id !== selectedDevice) ?? candidateMicDevices[0]
     setSelectedCandidateMic(mic?.id ?? null)
   }, [devices, candidateMicDevices, selectedCandidateMic, selectedDevice])
-
-  useEffect(() => {
-    setInputLevel(null)
-  }, [selectedCandidateMic])
-
-  useEffect(() => {
-    if (!inputMeterOpen) return
-    let cancelled = false
-    const poll = async () => {
-      try {
-        const status = await api.audioInputMonitorStatus()
-        if (cancelled) return
-        setInputLevel({
-          level_pct: status.level_pct ?? 0,
-          rms: status.rms ?? 0,
-          peak: status.peak ?? 0,
-          has_signal: Boolean(status.has_signal),
-          error: status.error,
-        })
-      } catch (e: unknown) {
-        if (!cancelled) {
-          setInputLevel((prev) => ({ ...(prev ?? { level_pct: 0, rms: 0, peak: 0, has_signal: false }), error: getErrorMessage(e, '读取麦克风音量失败') }))
-        }
-      }
-    }
-    void poll()
-    const timer = window.setInterval(poll, 120)
-    return () => {
-      cancelled = true
-      window.clearInterval(timer)
-      void api.audioInputMonitorStop().catch(() => undefined)
-    }
-  }, [inputMeterOpen])
 
   const handlePaste = useCallback((e: React.ClipboardEvent) => {
     const items = e.clipboardData?.items
@@ -542,58 +511,6 @@ export default function ControlBar() {
       setTestingOutput(false)
     }
   }, [isRecording, isPaused, setToastMessage])
-
-  const handleOpenInputMeter = useCallback(async () => {
-    if (testingInputRef.current) return
-    if (selectedCandidateMic === null) {
-      setError('请先选择麦克风')
-      return
-    }
-    if (isRecording && !isPaused) {
-      setError('请先暂停或结束面试，再测试麦克风输入')
-      return
-    }
-    const targetDeviceId = selectedCandidateMic
-    const startSeq = inputMonitorStartSeqRef.current + 1
-    inputMonitorStartSeqRef.current = startSeq
-    const isCurrentStart = () =>
-      inputMonitorStartSeqRef.current === startSeq &&
-      selectedCandidateMicRef.current === targetDeviceId
-    testingInputRef.current = true
-    setTestingInput(true)
-    setError(null)
-    setInputLevel({ level_pct: 0, rms: 0, peak: 0, has_signal: false })
-    try {
-      const status = await api.audioInputMonitorStart(targetDeviceId)
-      if (!isCurrentStart()) {
-        void api.audioInputMonitorStop().catch(() => undefined)
-        return
-      }
-      setInputLevel({
-        level_pct: status.level_pct ?? 0,
-        rms: status.rms ?? 0,
-        peak: status.peak ?? 0,
-        has_signal: Boolean(status.has_signal),
-        error: status.error,
-      })
-      setInputMeterOpen(true)
-    } catch (e: unknown) {
-      if (isCurrentStart()) {
-        setError(getErrorMessage(e, '测试麦克风输入失败'))
-      }
-    } finally {
-      if (inputMonitorStartSeqRef.current === startSeq) {
-        testingInputRef.current = false
-        setTestingInput(false)
-      }
-    }
-  }, [selectedCandidateMic, isRecording, isPaused])
-
-  const handleCloseInputMeter = useCallback(() => {
-    setInputMeterOpen(false)
-  }, [])
-
-  const inputLevelPct = inputLevel ? Math.max(0, Math.min(100, Math.round(inputLevel.level_pct ?? 0))) : 0
 
   return (
     <div className="control-bar px-3 md:px-5 py-2.5 flex-shrink-0 space-y-1.5">

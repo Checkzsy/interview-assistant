@@ -292,6 +292,11 @@ export default function ModelsTab() {
 
   useEffect(() => {
     if (!config?.models?.length) return
+    void syncHealthFromServer()
+  }, [config, syncHealthFromServer])
+
+  useEffect(() => {
+    if (!config?.models?.length) return
     const nextLlmForm = normalizeLlmForm({
       temperature: config.temperature,
       max_tokens: config.max_tokens,
@@ -307,7 +312,6 @@ export default function ModelsTab() {
       setLlmForm(nextLlmForm)
       resetLlmBaseline(nextLlmForm)
     }
-    void syncHealthFromServer()
   }, [
     config,
     llmDirty,
@@ -315,7 +319,6 @@ export default function ModelsTab() {
     queueDirty,
     resetLlmBaseline,
     resetQueueBaseline,
-    syncHealthFromServer,
   ])
 
   useEffect(() => {

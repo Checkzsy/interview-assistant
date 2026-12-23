@@ -1,12 +1,13 @@
-import { useEffect, useRef, useState } from 'react'
+import { Suspense, lazy, useEffect, useRef, useState } from 'react'
 import { AlertTriangle, Ban, Camera } from 'lucide-react'
 import { useInterviewStore } from '@/stores/configStore'
 import { useUiPrefsStore } from '@/stores/uiPrefsStore'
 import type { MobileAnswerFontSize } from '@/stores/uiPrefsStore'
 import { useInterviewWS } from '@/hooks/useInterviewWS'
-import AnswerMarkdownContent from './AnswerMarkdownContent'
 import AnswerRefineActions from './AnswerRefineActions'
 import { api } from '@/lib/api'
+
+const AnswerMarkdownContent = lazy(() => import('./AnswerMarkdownContent'))
 
 const FONT_SIZE_STEPS: MobileAnswerFontSize[] = [15, 16, 18]
 
@@ -258,12 +259,14 @@ export default function MobileAnswerView() {
                       data-testid="mobile-answer-body"
                       style={{ fontSize: `${fontSize}px`, lineHeight: 1.7 }}
                     >
-                      <AnswerMarkdownContent
-                        answer={answer}
-                        colorScheme={colorScheme}
-                        stream={streaming}
-                        fontSizePx={fontSize}
-                      />
+                      <Suspense fallback={<span className="whitespace-pre-wrap">{answer}</span>}>
+                        <AnswerMarkdownContent
+                          answer={answer}
+                          colorScheme={colorScheme}
+                          stream={streaming}
+                          fontSizePx={fontSize}
+                        />
+                      </Suspense>
                     </div>
                   ) : null}
                 </>
@@ -272,12 +275,14 @@ export default function MobileAnswerView() {
                   data-testid="mobile-answer-body"
                   style={{ fontSize: `${fontSize}px`, lineHeight: 1.7 }}
                 >
-                  <AnswerMarkdownContent
-                    answer={answer}
-                    colorScheme={colorScheme}
-                    stream={streaming}
-                    fontSizePx={fontSize}
-                  />
+                  <Suspense fallback={<span className="whitespace-pre-wrap">{answer}</span>}>
+                    <AnswerMarkdownContent
+                      answer={answer}
+                      colorScheme={colorScheme}
+                      stream={streaming}
+                      fontSizePx={fontSize}
+                    />
+                  </Suspense>
                 </div>
               ) : (
                 <p data-testid="mobile-answer-pending" className="text-sm text-text-muted">

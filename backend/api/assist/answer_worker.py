@@ -995,7 +995,6 @@ def _process_question_parallel(
                         "message": "答案保存失败",
                     }
                 )
-                deps.mark_seq_skipped(seq)
             finally:
                 streaming_registry.clear(qa_id)
 

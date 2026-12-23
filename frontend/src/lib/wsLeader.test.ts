@@ -1,5 +1,28 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+type BcMessage = { type: 'announce' | 'heartbeat' | 'leaving' | 'takeover'; id: string }
+
+class FakeChannel {
+  static instances: FakeChannel[] = []
+  postMessage = vi.fn()
+  close = vi.fn()
+  onmessage: ((event: MessageEvent<BcMessage>) => void) | null = null
+
+  constructor(public name: string) {
+    FakeChannel.instances.push(this)
+  }
+
+  receive(data: BcMessage) {
+    this.onmessage?.({ data } as MessageEvent<BcMessage>)
+  }
+}
+
+function installFakeChannel(): FakeChannel[] {
+  FakeChannel.instances = []
+  vi.stubGlobal('BroadcastChannel', FakeChannel as unknown as typeof BroadcastChannel)
+  return FakeChannel.instances
+}
+
 // 通过动态 import 重新加载模块，让每个用例看到独立的模块状态。
 async function freshModule() {
   vi.resetModules()
@@ -7,6 +30,7 @@ async function freshModule() {
 }
 
 afterEach(() => {
+  vi.useRealTimers()
   vi.resetModules()
   vi.unstubAllGlobals()
 })
@@ -48,6 +72,120 @@ describe('wsLeader.markStandalone', () => {
     mod.subscribeLeader(() => {})
 
     expect(calls).toEqual(['ia-ws-leader-v1'])
+    mod.shutdownLeader()
+  })
+})
+
+describe('wsLeader election lifecycle', () => {
+  it('elects the smaller tab id, answers announces with a heartbeat, and promotes on leader leaving', async () => {
+    const instances = installFakeChannel()
+    const mod = await freshModule()
+    const roles: boolean[] = []
+    mod.subscribeLeader((isLeader) => roles.push(isLeader))
+
+    const channel = instances[0]
+    const tabId = mod.getTabId()
+    expect(roles).toEqual([true])
+    expect(channel.postMessage).toHaveBeenCalledWith({ type: 'announce', id: tabId })
+
+    // A larger peer id cannot take leadership; the current leader answers its announce.
+    channel.receive({ type: 'announce', id: `${tabId}f` })
+    expect(mod.isLeaderTab()).toBe(true)
+    expect(roles).toEqual([true])
+    expect(channel.postMessage).toHaveBeenLastCalledWith({ type: 'heartbeat', id: tabId })
+
+    // A smaller peer id wins election without any extra announcement from this tab.
+    channel.receive({ type: 'announce', id: '0' })
+    expect(mod.isLeaderTab()).toBe(false)
+    expect(roles).toEqual([true, false])
+
+    // When the elected leader leaves, the follower promotes and announces itself.
+    channel.receive({ type: 'leaving', id: '0' })
+    expect(mod.isLeaderTab()).toBe(true)
+    expect(roles).toEqual([true, false, true])
+    expect(channel.postMessage).toHaveBeenLastCalledWith({ type: 'announce', id: tabId })
+
+    mod.shutdownLeader()
+  })
+
+  it('promotes a follower after missing heartbeats past the leader timeout', async () => {
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-01-01T00:00:00Z'))
+    const instances = installFakeChannel()
+    const mod = await freshModule()
+    const roles: boolean[] = []
+    mod.subscribeLeader((isLeader) => roles.push(isLeader))
+
+    const channel = instances[0]
+    channel.receive({ type: 'announce', id: '0' })
+    expect(mod.isLeaderTab()).toBe(false)
+
+    // Heartbeat within the 5s timeout keeps the follower from promoting.
+    vi.advanceTimersByTime(4000)
+    channel.receive({ type: 'heartbeat', id: '0' })
+    vi.advanceTimersByTime(4000)
+    expect(mod.isLeaderTab()).toBe(false)
+
+    // No heartbeat for more than 5s; the next tick promotes this tab.
+    vi.advanceTimersByTime(2000)
+    expect(mod.isLeaderTab()).toBe(true)
+    expect(roles).toEqual([true, false, true])
+
+    mod.shutdownLeader()
+  })
+
+  it('broadcasts takeover as a follower and promotes on a microtask', async () => {
+    const instances = installFakeChannel()
+    const mod = await freshModule()
+    const roles: boolean[] = []
+    mod.subscribeLeader((isLeader) => roles.push(isLeader))
+
+    const channel = instances[0]
+    const tabId = mod.getTabId()
+    channel.receive({ type: 'heartbeat', id: '0' })
+    expect(mod.isLeaderTab()).toBe(false)
+
+    mod.requestTakeover()
+    expect(channel.postMessage).toHaveBeenLastCalledWith({ type: 'takeover', id: tabId })
+    expect(mod.isLeaderTab()).toBe(false)
+
+    await Promise.resolve()
+    expect(mod.isLeaderTab()).toBe(true)
+    expect(roles).toEqual([true, false, true])
+
+    channel.postMessage.mockClear()
+    mod.requestTakeover()
+    expect(channel.postMessage).not.toHaveBeenCalled()
+
+    mod.shutdownLeader()
+  })
+
+  it('cleans up the channel and heartbeat timer on shutdown and can reinitialize', async () => {
+    vi.useFakeTimers()
+    const instances = installFakeChannel()
+    const mod = await freshModule()
+    const channel = (() => {
+      mod.subscribeLeader(() => {})
+      return instances[0]
+    })()
+    const tabId = mod.getTabId()
+
+    channel.postMessage.mockClear()
+    vi.advanceTimersByTime(2000)
+    expect(channel.postMessage).toHaveBeenCalledWith({ type: 'heartbeat', id: tabId })
+
+    channel.postMessage.mockClear()
+    mod.shutdownLeader()
+    expect(channel.postMessage).toHaveBeenCalledWith({ type: 'leaving', id: tabId })
+    expect(channel.close).toHaveBeenCalledTimes(1)
+
+    vi.advanceTimersByTime(6000)
+    expect(channel.postMessage).toHaveBeenCalledTimes(1)
+
+    mod.subscribeLeader(() => {})
+    expect(instances).toHaveLength(2)
+    expect(instances[1].postMessage).toHaveBeenCalledWith({ type: 'announce', id: tabId })
+
     mod.shutdownLeader()
   })
 })

@@ -1,9 +1,11 @@
 from __future__ import annotations
 
 import asyncio
+from dataclasses import replace
 from pathlib import Path
-from types import SimpleNamespace
 import sys
+import threading
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -16,7 +18,7 @@ if str(BACKEND_DIR) not in sys.path:
 import importlib  # noqa: E402
 
 from core.session import get_session, reset_session  # noqa: E402
-from api.assist import answer_worker  # noqa: E402
+from api.assist import answer_worker, pipeline  # noqa: E402
 
 
 class _Logger:
@@ -306,7 +308,9 @@ def test_refine_prompt_build_failure_skips_commit_seq(monkeypatch: pytest.Monkey
     assert broadcasts and broadcasts[0]["type"] == "answer_error"
 
 
-def test_refine_commit_failure_skips_seq_and_clears_registry(monkeypatch: pytest.MonkeyPatch):
+def test_refine_commit_failure_reports_error_and_clears_registry(
+    monkeypatch: pytest.MonkeyPatch,
+):
     session = _seed_original_qa()
     broadcasts: list[dict] = []
     skips: list[int] = []
@@ -340,7 +344,7 @@ def test_refine_commit_failure_skips_seq_and_clears_registry(monkeypatch: pytest
         deps=_deps(broadcasts=broadcasts, skips=skips),
     )
 
-    assert skips == [10]
+    assert skips == []
     assert any(item.get("type") == "answer_error" for item in broadcasts)
     assert not any(item.get("type") == "answer_done" for item in broadcasts)
     assert len(session.qa_pairs) == 1
@@ -350,6 +354,116 @@ def test_refine_commit_failure_skips_seq_and_clears_registry(monkeypatch: pytest
         str(entry.get("question", "")).endswith("· 更简洁")
         for entry in streaming_registry.snapshot()
     )
+
+
+def test_refine_persistence_failure_does_not_block_next_commit(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    from api.assist import streaming_registry
+
+    session = _seed_original_qa()
+    broadcasts: list[dict] = []
+    skips: list[int] = []
+    commit_buffer: dict[int, Any] = {}
+    skipped_commit_seqs: set[int] = set()
+    commit_lock = threading.Lock()
+    original_add_qa = session.add_qa
+    add_qa_calls = 0
+
+    def fail_refine_once(question, answer, **kwargs):
+        nonlocal add_qa_calls
+        add_qa_calls += 1
+        if add_qa_calls == 1:
+            raise RuntimeError("db down")
+        return original_add_qa(question, answer, **kwargs)
+
+    def fake_stream(model_cfg, messages, system_prompt=None, **_kwargs):
+        yield ("text", "改写后的答案")
+
+    monkeypatch.setattr(session, "add_qa", fail_refine_once)
+    monkeypatch.setattr(answer_worker, "chat_stream_single_model", fake_stream)
+    monkeypatch.setattr(pipeline, "_commit_buffer", commit_buffer)
+    monkeypatch.setattr(pipeline, "_skipped_commit_seqs", skipped_commit_seqs)
+    monkeypatch.setattr(pipeline, "_next_commit_seq", 10)
+    monkeypatch.setattr(pipeline, "_commit_lock", commit_lock)
+
+    next_commit_effects: list[str] = []
+    thread_errors: list[BaseException] = []
+    thread: threading.Thread | None = None
+    try:
+        pipeline._flush_commit(
+            11,
+            lambda: (
+                session.add_qa(
+                    "后续问题", "后续答案", qa_id="next-11", source="manual_text"
+                ),
+                next_commit_effects.append("N+1"),
+            ),
+        )
+
+        def submit_refine():
+            try:
+                deps = replace(
+                    _deps(broadcasts=broadcasts, skips=skips),
+                    flush_commit=pipeline._flush_commit,
+                    mark_seq_skipped=pipeline._mark_seq_skipped,
+                )
+                answer_worker.process_question_parallel(
+                    (
+                        "原始问题",
+                        None,
+                        True,
+                        "manual_text",
+                        {
+                            "origin": "manual_refine",
+                            "refine_qa_id": "orig-1",
+                            "refine_action": "shorter",
+                            "refine_original_question": "原始问题",
+                            "refine_original_answer": "原始回答",
+                        },
+                    ),
+                    seq=10,
+                    model_idx=0,
+                    sess_v=0,
+                    deps=deps,
+                )
+            except BaseException as exc:
+                thread_errors.append(exc)
+
+        thread = threading.Thread(target=submit_refine, daemon=True)
+        thread.start()
+        thread.join(timeout=5)
+
+        assert not thread.is_alive(), "refine commit callback deadlocked on the commit lock"
+        assert add_qa_calls == 2
+        assert next_commit_effects == ["N+1"]
+        assert [qa.id for qa in session.qa_pairs] == ["orig-1", "next-11"]
+        assert pipeline._next_commit_seq == 12
+        assert not commit_buffer
+        assert not skipped_commit_seqs
+        assert 10 not in commit_buffer and 11 not in commit_buffer
+        assert 10 not in skipped_commit_seqs and 11 not in skipped_commit_seqs
+        assert commit_lock.acquire(blocking=False)
+        commit_lock.release()
+        assert skips == []
+        assert any(item.get("type") == "answer_error" for item in broadcasts)
+        assert not any(item.get("type") == "answer_done" for item in broadcasts)
+        assert session.qa_pairs[0].question == "原始问题"
+        assert session.qa_pairs[0].answer == "原始回答"
+        assert not any(
+            str(entry.get("question", "")).endswith("· 更简洁")
+            for entry in streaming_registry.snapshot()
+        )
+    finally:
+        if thread is not None and thread.is_alive():
+            try:
+                commit_lock.release()
+            except RuntimeError:
+                pass
+            thread.join(timeout=1)
+        if thread is not None and thread.is_alive():
+            raise AssertionError("refine worker remained alive during cleanup")
+        monkeypatch.undo()
 
 
 def test_refine_routes_reject_qa_still_streaming(monkeypatch: pytest.MonkeyPatch):

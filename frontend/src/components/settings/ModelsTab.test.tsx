@@ -175,6 +175,23 @@ describe('ModelsTab state sync', () => {
     expect(screen.getByText('有未保存更改')).toBeInTheDocument()
   })
 
+  it('does not re-run the server health check when editing draft model fields', async () => {
+    render(<ModelsTab />)
+
+    await screen.findByText('保存模型队列')
+    await waitFor(() => {
+      expect(apiMock.getModelsHealth).toHaveBeenCalledTimes(1)
+    })
+
+    fireEvent.click(screen.getByText('Main Model'))
+    fireEvent.change(screen.getByPlaceholderText('如：gpt-4o、ep-xxxxx'), { target: { value: 'gpt-4o' } })
+    await waitFor(() => {
+      expect(screen.getByText('有未保存更改')).toBeInTheDocument()
+    })
+
+    expect(apiMock.getModelsHealth).toHaveBeenCalledTimes(1)
+  })
+
   it('keeps an existing saved API key when the key field is left blank', async () => {
     apiMock.getModelsFull.mockResolvedValueOnce({
       models: [
