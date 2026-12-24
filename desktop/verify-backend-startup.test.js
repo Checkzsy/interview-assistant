@@ -96,17 +96,37 @@ process.exit(0);
 // A non-loopback address assigned to this machine, i.e. one a phone on the same
 // network could dial. VPN/TUN ranges are skipped so the fixture models a real
 // LAN adapter rather than a Clash/Tailscale interface.
-function lanIpv4() {
-  for (const list of Object.values(os.networkInterfaces())) {
+function lanIpv4(interfaces = os.networkInterfaces()) {
+  for (const list of Object.values(interfaces)) {
     for (const entry of list || []) {
       if (entry.family !== 'IPv4' && entry.family !== 4) continue;
       if (entry.internal) continue;
-      if (/^(198\.1[89]\.|100\.)/.test(entry.address)) continue;
+      if (/^(198\.1[89]\.|100\.|169\.254\.)/.test(entry.address)) continue;
       return entry.address;
     }
   }
   return '';
 }
+
+test('lanIpv4 skips APIPA and tunnel addresses in favor of a LAN address', () => {
+  const interfaces = {
+    'VMware Network Adapter VMnet1': [
+      { family: 'IPv4', internal: false, address: '169.254.231.199' },
+    ],
+    'Clash Tunnel': [
+      { family: 'IPv4', internal: false, address: '198.18.0.1' },
+      { family: 'IPv4', internal: false, address: '100.64.0.1' },
+    ],
+    'Loopback Pseudo-Interface': [
+      { family: 'IPv4', internal: true, address: '127.0.0.1' },
+    ],
+    WLAN: [
+      { family: 'IPv4', internal: false, address: '192.168.31.98' },
+    ],
+  };
+
+  assert.equal(lanIpv4(interfaces), '192.168.31.98');
+});
 
 function lanBackend(t, { listenHost, reportedIp, alwaysOpen = false }) {
   const backend = fakeBackend(t, `
