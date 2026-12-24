@@ -10,6 +10,7 @@ from __future__ import annotations
 import importlib.util
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -33,6 +34,100 @@ def test_launcher_imports_when_uvicorn_is_absent_without_creating_stub(monkeypat
     assert module.uvicorn is None
     assert sys.modules["uvicorn"] is None
     assert module.get_local_ip()
+
+
+def test_launcher_prefers_npm_cmd_on_windows(monkeypatch):
+    import start
+
+    monkeypatch.setattr(start.platform, "system", lambda: "Windows")
+    candidates = {"npm.cmd": r"C:\Node\npm.cmd", "npm": r"C:\Node\npm"}
+    monkeypatch.setattr(start.shutil, "which", candidates.get)
+
+    assert start._find_npm() == candidates["npm.cmd"]
+
+
+def test_launcher_prefers_node_cmd_on_windows(monkeypatch):
+    import start
+
+    monkeypatch.setattr(start.platform, "system", lambda: "Windows")
+    candidates = {"node.cmd": r"C:\Node\node.cmd", "node": r"C:\Node\node"}
+    monkeypatch.setattr(start.shutil, "which", candidates.get)
+
+    assert start._find_node() == candidates["node.cmd"]
+
+
+def test_launcher_accepts_node_26(monkeypatch):
+    import start
+
+    monkeypatch.setattr(start, "_find_node", lambda: "node")
+    monkeypatch.setattr(
+        start.subprocess,
+        "run",
+        lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="v26.1.0\n", stderr=""),
+    )
+
+    assert start._check_node_version() is True
+
+
+def test_launcher_rejects_old_node_before_frontend_commands(monkeypatch):
+    import start
+
+    calls = []
+    monkeypatch.setattr(start, "_find_node", lambda: "node")
+    monkeypatch.setattr(start, "_find_npm", lambda: "npm")
+    monkeypatch.setattr(start.os.path, "isdir", lambda _path: False)
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        return SimpleNamespace(returncode=0, stdout="v20.19.0\n", stderr="")
+
+    monkeypatch.setattr(start.subprocess, "run", fake_run)
+
+    assert start.build_frontend(force=True) is False
+    assert calls == [["node", "--version"]]
+
+
+def test_launcher_reports_missing_node_distinctly(monkeypatch, capsys):
+    import start
+
+    monkeypatch.setattr(start, "_find_node", lambda: None)
+
+    assert start._check_node_version() is False
+    missing_output = capsys.readouterr().out
+    assert "未找到 Node.js" in missing_output
+
+    monkeypatch.setattr(start, "_find_node", lambda: "node")
+    monkeypatch.setattr(
+        start.subprocess,
+        "run",
+        lambda *args, **kwargs: SimpleNamespace(returncode=0, stdout="v20.19.0\n", stderr=""),
+    )
+    assert start._check_node_version() is False
+    old_version_output = capsys.readouterr().out
+    assert "Node.js 版本过低" in old_version_output
+    assert old_version_output != missing_output
+
+
+def test_launcher_node_help_recommends_node_26_and_nvmrc(capsys):
+    import start
+
+    start._print_node_help()
+
+    output = capsys.readouterr().out
+    assert "Node.js 26+" in output
+    assert ".nvmrc" in output
+    assert "apt install nodejs" not in output
+    assert "dnf install nodejs" not in output
+
+
+def test_launcher_prefers_npx_cmd_on_windows(monkeypatch):
+    import start
+
+    monkeypatch.setattr(start.platform, "system", lambda: "Windows")
+    candidates = {"npx.cmd": r"C:\Node\npx.cmd", "npx": r"C:\Node\npx"}
+    monkeypatch.setattr(start.shutil, "which", candidates.get)
+
+    assert start._find_npx() == candidates["npx.cmd"]
 
 
 def test_hosted_backend_without_uvicorn_fails_clearly_without_subprocess_fallback(monkeypatch):

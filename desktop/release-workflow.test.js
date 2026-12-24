@@ -2,8 +2,10 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const yaml = require('js-yaml');
 
-const workflowPath = path.join(__dirname, '..', '.github', 'workflows', 'release-windows.yml');
+const repoRoot = path.join(__dirname, '..');
+const workflowPath = path.join(repoRoot, '.github', 'workflows', 'release-windows.yml');
 
 test('Windows release workflow publishes a version-matched NSIS installer', () => {
   assert.equal(fs.existsSync(workflowPath), true, 'release workflow must exist');
@@ -88,6 +90,59 @@ test('Windows release workflow reports packaged sizes after validation and befor
 test('desktop CI runs the package size report tests explicitly', () => {
   const source = fs.readFileSync(path.join(__dirname, '..', '.github', 'workflows', 'ci.yml'), 'utf8');
   assert.match(source, /node --test[^\n]*\breport-package-size\.test\.js\b/);
+});
+
+test('CI, release, and visual snapshot workflows configure Node.js 26', () => {
+  const requiredJobs = {
+    'ci.yml': ['frontend', 'desktop', 'e2e-playwright', 'e2e-visual', 'e2e-smoke'],
+    'release-windows.yml': ['release'],
+    'update-visual-snapshots.yml': ['update'],
+  };
+
+  for (const [workflowName, jobNames] of Object.entries(requiredJobs)) {
+    const filePath = path.join(repoRoot, '.github', 'workflows', workflowName);
+    const workflow = yaml.load(fs.readFileSync(filePath, 'utf8'));
+    const jobs = workflow.jobs ?? {};
+
+    for (const jobName of jobNames) {
+      const setupNodeSteps = (jobs[jobName]?.steps ?? []).filter((step) =>
+        String(step.uses ?? '').startsWith('actions/setup-node@'),
+      );
+      assert.ok(setupNodeSteps.length > 0, `${filePath} job "${jobName}" must configure setup-node`);
+    }
+
+    for (const [jobName, job] of Object.entries(jobs)) {
+      for (const step of job.steps ?? []) {
+        if (!String(step.uses ?? '').startsWith('actions/setup-node@')) continue;
+        const nodeVersion = step.with?.['node-version'];
+        assert.ok(
+          nodeVersion === '26' || nodeVersion === 26,
+          `${filePath} job "${jobName}" setup-node must use Node.js 26`,
+        );
+      }
+    }
+  }
+});
+
+test('frontend and desktop packages require Node.js 26 or newer', () => {
+  for (const packagePath of [
+    path.join(repoRoot, 'frontend', 'package.json'),
+    path.join(repoRoot, 'desktop', 'package.json'),
+  ]) {
+    const packageJson = JSON.parse(fs.readFileSync(packagePath, 'utf8'));
+    const nodeEngine = packageJson.engines?.node;
+    assert.equal(nodeEngine, '>=26', `${packagePath} must require Node.js >=26`);
+
+    const lockPath = path.join(path.dirname(packagePath), 'package-lock.json');
+    const packageLock = JSON.parse(fs.readFileSync(lockPath, 'utf8'));
+    assert.equal(
+      packageLock.packages?.['']?.engines?.node,
+      nodeEngine,
+      `${lockPath} root package engines.node must match ${packagePath}`,
+    );
+  }
+
+  assert.equal(fs.readFileSync(path.join(repoRoot, '.nvmrc'), 'utf8').trim(), '26');
 });
 
 test('Windows release workflow smoke-tests the packaged capture worker before publishing', () => {

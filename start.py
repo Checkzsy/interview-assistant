@@ -165,27 +165,70 @@ def _find_npm() -> str | None:
     return shutil.which("npm")
 
 
+def _find_node() -> str | None:
+    if platform.system() == "Windows":
+        return shutil.which("node.cmd") or shutil.which("node")
+    return shutil.which("node")
+
+
+def _check_node_version() -> bool:
+    node = _find_node()
+    if node is None:
+        _print_node_help()
+        return False
+
+    try:
+        result = subprocess.run(
+            [node, "--version"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError as exc:
+        print(f"[ERROR] 无法执行 Node.js ({node}): {exc}")
+        return False
+
+    output = (result.stdout or "").strip()
+    if result.returncode != 0:
+        print(f"[ERROR] 无法获取 Node.js 版本: {output or result.returncode}")
+        return False
+
+    try:
+        major = int(output.lstrip("vV").split(".", 1)[0])
+    except ValueError:
+        print(f"[ERROR] 无法识别 Node.js 版本: {output or '空输出'}")
+        return False
+
+    if major < 26:
+        print(f"[ERROR] Node.js 版本过低：当前 {output}，需要 Node.js 26+；请使用 .nvmrc 切换版本。")
+        return False
+    return True
+
+
 def _print_node_help():
     system = platform.system()
     print()
-    print("[ERROR] 未找到 Node.js / npm，桌面模式和前端构建需要 Node.js 18+。")
+    print("[ERROR] 未找到 Node.js / npm，桌面模式和前端构建需要 Node.js 26+。")
+    print("  项目根目录的 .nvmrc 指定 Node.js 26，建议使用版本管理器（nvm / fnm）安装并切换版本。")
     print()
     if system == "Windows":
         print("  安装方法（选一种）：")
-        print("  1. 官网下载安装包: https://nodejs.org （推荐 LTS 版）")
-        print("  2. winget: winget install OpenJS.NodeJS.LTS")
-        print("  3. 用 nvm-windows 管理多版本: https://github.com/coreybutler/nvm-windows")
+        print("  1. 官网下载安装包: https://nodejs.org （选择 Node.js 26+）")
+        print("  2. nvm-windows: https://github.com/coreybutler/nvm-windows")
+        print("     nvm install 26 && nvm use 26")
     elif system == "Darwin":
         print("  安装方法（选一种）：")
-        print("  1. Homebrew: brew install node")
-        print("  2. 官网下载: https://nodejs.org")
-        print("  3. nvm: curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/HEAD/install.sh | bash")
-        print("         nvm install --lts")
+        print("  1. nvm: curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/HEAD/install.sh | bash")
+        print("         nvm install && nvm use")
+        print("  2. Homebrew: brew install node@26")
+        print("  3. 官网下载: https://nodejs.org")
     else:
         print("  安装方法（选一种）：")
-        print("  1. 包管理器: sudo apt install nodejs npm  / sudo dnf install nodejs")
-        print("  2. nvm: curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/HEAD/install.sh | bash")
-        print("          nvm install --lts")
+        print("  1. nvm: curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/HEAD/install.sh | bash")
+        print("          nvm install && nvm use")
+        print("  2. fnm: https://github.com/Schniz/fnm （fnm use 会读取 .nvmrc）")
+        print("  3. 官网下载: https://nodejs.org")
+        print("  注意：系统包管理器提供的 nodejs 可能低于 26，请确认版本后再继续。")
     print()
     print("  安装后重新打开终端再运行本脚本。")
     print()
@@ -201,6 +244,9 @@ def build_frontend(force: bool = False):
     if not force and os.path.isdir(FRONTEND_DIST):
         print("[OK] 前端已构建，跳过 (用 --rebuild 强制重新构建)")
         return True
+
+    if not _check_node_version():
+        return False
 
     npm = _find_npm()
     if npm is None:
@@ -230,6 +276,9 @@ def ensure_electron():
     """Make sure desktop/node_modules/electron exists."""
     if os.path.isdir(os.path.join(DESKTOP_DIR, "node_modules", "electron")):
         return True
+
+    if not _check_node_version():
+        return False
 
     npm = _find_npm()
     if npm is None:
@@ -319,6 +368,9 @@ def start_server(host: str, port: int):
 
 def run_desktop_mode(port: int):
     """Desktop mode: Electron window with content protection and global hotkeys."""
+    if not _check_node_version():
+        sys.exit(1)
+
     npx = _find_npx()
     if npx is None:
         _print_node_help()

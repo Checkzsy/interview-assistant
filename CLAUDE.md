@@ -2,6 +2,8 @@
 
 This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
 
+Frontend/desktop tooling and CI require Node.js >=26; Electron's bundled runtime is separate from this requirement.
+
 ## Commands
 
 Run the app:

@@ -42,8 +42,49 @@ def _find_npm() -> str | None:
     return shutil.which("npm") or shutil.which("npm.cmd")
 
 
+def _find_node() -> str | None:
+    if os.name == "nt":
+        return shutil.which("node.cmd") or shutil.which("node")
+    return shutil.which("node")
+
+
+def _check_node_version() -> bool:
+    node = _find_node()
+    if node is None:
+        _print_node_help()
+        return False
+
+    try:
+        result = subprocess.run(
+            [node, "--version"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+    except OSError as exc:
+        print(f"[ERROR] 无法执行 Node.js ({node}): {exc}")
+        return False
+
+    output = (result.stdout or "").strip()
+    if result.returncode != 0:
+        print(f"[ERROR] 无法获取 Node.js 版本: {output or result.returncode}")
+        return False
+
+    try:
+        major = int(output.lstrip("vV").split(".", 1)[0])
+    except ValueError:
+        print(f"[ERROR] 无法识别 Node.js 版本: {output or '空输出'}")
+        return False
+
+    if major < 26:
+        print(f"[ERROR] Node.js 版本过低：当前 {output}，需要 Node.js 26+；请使用 .nvmrc 切换版本。")
+        return False
+    return True
+
+
 def _print_node_help() -> None:
-    print("[ERROR] 未找到 npm。请先安装 Node.js 18+，然后重新运行 quick-start.py。")
+    print("[ERROR] 未找到 Node.js / npm。请先安装 Node.js 26+，然后重新运行 quick-start.py。")
+    print("  项目根目录的 .nvmrc 指定 Node.js 26，建议使用版本管理器（nvm / fnm）安装并切换版本。")
     print("  下载: https://nodejs.org")
 
 
@@ -64,6 +105,9 @@ def install_dependencies() -> bool:
     `ensure_electron()`, which avoids duplicate install flows and reduces
     the chance of Electron postinstall interruptions during quick start.
     """
+    if not _check_node_version():
+        return False
+
     npm = _find_npm()
     if npm is None:
         _print_node_help()
@@ -211,6 +255,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.install_only:
         return 0
+
+    if args.skip_install and not _check_node_version():
+        return 1
 
     return launch_start_command(start_args, foreground=args.foreground)
 

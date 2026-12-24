@@ -7,7 +7,7 @@
 <p align="center">
   <img src="https://img.shields.io/badge/license-CC%20BY--NC%204.0-284B63" alt="License" />
   <img src="https://img.shields.io/badge/python-3.10+-2A9D8F" alt="Python" />
-  <img src="https://img.shields.io/badge/node-18+-E76F51" alt="Node" />
+  <img src="https://img.shields.io/badge/node-26+-E76F51" alt="Node" />
   <img src="https://img.shields.io/badge/react-18-264653" alt="React" />
   <img src="https://img.shields.io/badge/fastapi-WebSocket%20Streaming-F4A261" alt="FastAPI" />
   <img src="https://img.shields.io/badge/electron-47848F" alt="Electron" />
@@ -162,7 +162,7 @@ sequenceDiagram
 ### 1. 准备环境
 
 - Python `3.10+`
-- Node.js `18+`
+- Node.js `26+`
 
 ### 2. 安装依赖
 
@@ -214,7 +214,7 @@ python start.py --mode network  # 浏览器模式，默认 http://localhost:1808
 
 补充说明：
 
-- 首次启动如果前端尚未构建，`start.py` 会自动安装并构建前端，因此本机仍需要 Node.js。
+- 首次启动如果前端尚未构建，`start.py` 会自动安装并构建前端，因此本机需要 Node.js `26+`。
 - `python quick-start.py --skip-install` 适合已经构建过前端、想快速打开桌面模式的场景。
 - 只想在浏览器里体验时，可直接用 `--mode network`；手机连接同一局域网后可直接访问对应地址（默认需要令牌，见启动日志中的二维码/链接）。
 - **AMD 显卡（ROCm）用户**：本地 Whisper 的设备探测已按 ctranslate2 实际支持情况修正，无需额外配置；如遇 STT 加载异常，确认 faster-whisper / ctranslate2 已正确安装即可。
@@ -342,7 +342,7 @@ interview-assistant/
 
 ## 常见问题
 
-- **Node / npm 报错**：请确认 Node.js 版本为 `18+`；Windows 下若用 fnm 管理 Node，脚本已自动优先使用 `npm.cmd` / `npx.cmd`（规避 `WinError 193`）。
+- **Node / npm 报错**：请确认 Node.js 版本为 `26+`；Windows 下若用 fnm 管理 Node，脚本已自动优先使用 `npm.cmd` / `npx.cmd`（规避 `WinError 193`）。
 - **双击 启动.bat 无反应**：确认双击后弹出的控制台内容；若提示找不到 python，请将 Python 加入 PATH 后重试。
 - **Electron 下载慢**：可先设置 `ELECTRON_MIRROR=https://npmmirror.com/mirrors/electron/`，再进入 `desktop/` 执行 `npm install`。
 - **macOS 下 sounddevice 安装失败**：先执行 `brew install portaudio`。
