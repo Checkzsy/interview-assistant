@@ -1,5 +1,6 @@
 import logging
 import os
+import queue
 import sys
 import threading
 import time
@@ -56,6 +57,50 @@ def _worker_with_fake_proc(monkeypatch, proc, timeout=0.05):
     worker = windows_ocr.WindowsOcrWorker(timeout=timeout)
     worker._proc = proc
     return worker
+
+
+class _FakeClock:
+    def __init__(self):
+        self.now = 0.0
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+class _ScheduledQueue:
+    def __init__(self, clock, items):
+        self._clock = clock
+        self._items = sorted(items, key=lambda item: item[0])
+
+    def get(self, timeout=None):
+        due, value = self._items[0]
+        if timeout is not None and due > self._clock.now + timeout:
+            self._clock.now += timeout
+            raise queue.Empty
+        self._clock.now = max(self._clock.now, due)
+        return self._items.pop(0)[1]
+
+
+def test_first_ocr_after_ready_gets_full_timeout(monkeypatch):
+    clock = _FakeClock()
+    lines = _ScheduledQueue(
+        clock,
+        [
+            (0.0, "__IA_OCR_READY__"),
+            (6.0, windows_ocr._BEGIN),
+            (6.0, "recognized text"),
+            (6.0, windows_ocr._END),
+        ],
+    )
+    proc = _FakeProc()
+    worker = _worker_with_fake_proc(monkeypatch, proc, timeout=12.0)
+    worker._lines = lines
+    monkeypatch.setattr(windows_ocr, "time", clock)
+
+    assert worker.recognize("full", 1600) == "recognized text"
 
 
 def test_region_command_carries_owned_png_path_and_timeout_cleans_it(monkeypatch):

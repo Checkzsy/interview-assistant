@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import {
   AlertTriangle,
   Palette,
@@ -126,6 +126,7 @@ export default function PreferencesTab() {
   const [kbAsrDeadlineMs, setKbAsrDeadlineMs] = useState(80)
   const [protectionEnabled, setProtectionEnabled] = useState(true)
   const [captureCapability, setCaptureCapability] = useState<CaptureCapability | null>(null)
+  const protectionRequestSeq = useRef(0)
   const autoSave = useAutoSaveSetting<Record<string, unknown>>(updateConfigAndRefresh)
 
   // 屏幕共享隐身状态：开关 + 当前平台捕获能力（是否为真·窗口排除）。
@@ -134,12 +135,15 @@ export default function PreferencesTab() {
     const api = window.electronAPI
     if (!api) return
     let cancelled = false
+    const requestSeq = protectionRequestSeq.current
     const load = async () => {
       let nextCapability: CaptureCapability | null = null
       try {
         const state = await api.getWindowState()
         if (cancelled) return
-        setProtectionEnabled(state.contentProtection !== false)
+        if (requestSeq === protectionRequestSeq.current) {
+          setProtectionEnabled(state.contentProtection !== false)
+        }
         nextCapability = state.captureCapability ?? null
       } catch { /* ignore */ }
       // getWindowState 没带能力信息时，走独立探测接口兜底
@@ -155,6 +159,7 @@ export default function PreferencesTab() {
   }, [])
 
   const toggleProtection = async (next: boolean) => {
+    const requestSeq = ++protectionRequestSeq.current
     setProtectionEnabled(next)
     const api = window.electronAPI
     if (!api) return
@@ -162,7 +167,7 @@ export default function PreferencesTab() {
       if (api.setContentProtection) await api.setContentProtection(next)
       else await api.toggleContentProtection()
     } catch {
-      setProtectionEnabled(!next)
+      if (requestSeq === protectionRequestSeq.current) setProtectionEnabled(!next)
     }
   }
 

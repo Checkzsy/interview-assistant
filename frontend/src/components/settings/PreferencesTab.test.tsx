@@ -301,6 +301,66 @@ describe('PreferencesTab', () => {
     expect(screen.getByText(/已关闭：窗口会正常出现在录屏与屏幕共享画面中/)).toBeInTheDocument()
   })
 
+  it('ignores a stale window-state load after the user toggles protection', async () => {
+    let resolveWindowState!: (value: {
+      alwaysOnTop: boolean
+      contentProtection: boolean
+      visible: boolean
+      captureCapability: {
+        platform: string
+        supported: boolean
+        mode: string
+        label: string
+        detail: string
+      }
+    }) => void
+    let resolveSetContentProtection!: (value: boolean) => void
+    const getWindowState = vi.fn(() => new Promise<Parameters<typeof resolveWindowState>[0]>((resolve) => {
+      resolveWindowState = resolve
+    }))
+    const setContentProtection = vi.fn(() => new Promise<boolean>((resolve) => {
+      resolveSetContentProtection = resolve
+    }))
+    ;(window as unknown as { electronAPI: unknown }).electronAPI = {
+      getWindowState,
+      getCaptureCapability: vi.fn(() => Promise.resolve(null)),
+      setContentProtection,
+    }
+
+    render(<PreferencesTab />)
+    await waitFor(() => {
+      expect(getWindowState).toHaveBeenCalled()
+    })
+    fireEvent.click(screen.getByText('工作模式'))
+
+    const toggle = screen.getByRole('switch', { name: '屏幕共享隐身' })
+    fireEvent.click(toggle)
+    await waitFor(() => {
+      expect(setContentProtection).toHaveBeenCalledWith(false)
+    })
+    await act(async () => {
+      resolveSetContentProtection(false)
+    })
+    expect(toggle.getAttribute('aria-checked')).toBe('false')
+
+    await act(async () => {
+      resolveWindowState({
+        alwaysOnTop: false,
+        contentProtection: true,
+        visible: true,
+        captureCapability: {
+          platform: 'win32',
+          supported: true,
+          mode: 'exclude',
+          label: '窗口排除（真隐身）',
+          detail: 'Windows build 19045 支持 WDA_EXCLUDEFROMCAPTURE。',
+        },
+      })
+    })
+
+    expect(screen.getByRole('switch', { name: '屏幕共享隐身' }).getAttribute('aria-checked')).toBe('false')
+  })
+
   it('warns when the system can only fall back to black-block masking', async () => {
     ;(window as unknown as { electronAPI: unknown }).electronAPI = {
       getWindowState: vi.fn(() => Promise.resolve({

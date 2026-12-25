@@ -286,7 +286,7 @@ class WindowsOcrWorker:
                         self._close()
                         raise OcrUnavailableError(f"Windows OCR 进程意外退出{': ' + detail if detail else ''}")
                     if line == "__IA_OCR_READY__":
-                        tail = time.monotonic() + min(self._timeout, 5.0)
+                        tail = time.monotonic() + self._timeout
                         got = False
                         while time.monotonic() < tail:
                             try:
