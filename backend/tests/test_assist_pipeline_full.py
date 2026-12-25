@@ -98,6 +98,7 @@ def reset_pipeline_state(monkeypatch: pytest.MonkeyPatch):
     pipeline._commit_buffer.clear()
     pipeline._skipped_commit_seqs.clear()
     pipeline._next_commit_seq = 0
+    pipeline._commit_failures.clear()
     pipeline._next_submit_seq = 0
     pipeline._task_session_version = 0
     monkeypatch.setattr(pipeline, "_recording_group", None)
@@ -156,6 +157,31 @@ def test_submit_answer_task_runs_through_dispatch_worker_and_commit(
     session = get_session()
     assert [qa.question for qa in session.qa_pairs] == ["Redis 怎么持久化？"]
     assert [qa.answer for qa in session.qa_pairs] == ["模型一:Redis 怎么持久化？"]
+
+
+def test_commit_queue_isolates_callback_error_records_it_and_drains_later():
+    committed: list[str] = []
+    lock_states: list[bool] = []
+
+    def fail_commit():
+        lock_states.append(pipeline._commit_lock.locked())
+        raise RuntimeError("commit boom")
+
+    def commit_seq1():
+        lock_states.append(pipeline._commit_lock.locked())
+        committed.append("seq1")
+
+    pipeline._flush_commit(1, commit_seq1)
+    assert pipeline._next_commit_seq == 0, "seq1 must wait for seq0"
+
+    pipeline._flush_commit(0, fail_commit)
+
+    assert committed == ["seq1"]
+    assert lock_states == [True, True]
+    assert pipeline._next_commit_seq == 2
+    assert pipeline._commit_buffer == {}
+    assert not pipeline._commit_lock.locked()
+    assert [(seq, str(exc)) for seq, exc in pipeline._commit_failures] == [(0, "commit boom")]
 
 
 def test_dispatched_worker_keeps_selected_model_when_settings_reorder_models(

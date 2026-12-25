@@ -191,7 +191,7 @@ def test_http_503_before_first_chunk_is_retried(monkeypatch, fake_time):
         post_calls["n"] += 1
         return _Resp503() if post_calls["n"] == 1 else _Resp200()
 
-    monkeypatch.setattr(streaming.requests, "post", fake_post)
+    monkeypatch.setattr(streaming, "_get_http_session", lambda: S(post=fake_post))
 
     model = S(
         name="GLM",

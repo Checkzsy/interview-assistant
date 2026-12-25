@@ -353,3 +353,164 @@ describe('configStore transcription windows', () => {
     })
   })
 })
+
+describe('configStore qaPairs cap', () => {
+  const completedPair = (index: number) => ({
+    id: `qa-${index}`,
+    question: `问题 ${index}`,
+    answer: `答案 ${index}`,
+    thinkContent: '',
+    isThinking: false,
+    timestamp: 1710000000 + index,
+    status: 'done' as const,
+  })
+
+  const streamingPayload = (index: number) => ({
+    id: `stream-${index}`,
+    question: `流式问题 ${index}`,
+    answer: '',
+    think: '',
+  })
+
+  beforeEach(() => {
+    useInterviewStore.setState({
+      qaPairs: [],
+      streamingIds: [],
+      currentStreamingId: null,
+    } as any)
+  })
+
+  it('caps completed pairs on startAnswer while preserving the new active pair in order', () => {
+    const store = useInterviewStore.getState()
+    for (let i = 1; i <= 200; i += 1) store.startAnswer(`qa-${i}`, `问题 ${i}`)
+    for (let i = 1; i <= 200; i += 1) store.finalizeAnswer(`qa-${i}`, `问题 ${i}`, `答案 ${i}`)
+
+    store.startAnswer('qa-201', '问题 201')
+
+    const state = useInterviewStore.getState()
+    expect(state.qaPairs).toHaveLength(200)
+    expect(state.qaPairs[0].id).toBe('qa-2')
+    expect(state.qaPairs[198].id).toBe('qa-200')
+    expect(state.qaPairs[199]).toMatchObject({ id: 'qa-201', status: 'streaming' })
+    expect(state.currentStreamingId).toBe('qa-201')
+  })
+
+  it('caps completed pairs on finalizeAnswer at the 200 boundary', () => {
+    const store = useInterviewStore.getState()
+    store.setInitData({
+      transcriptions: [],
+      candidate_answer_segments: [],
+      qa_pairs: Array.from({ length: 200 }, (_, i) => completedPair(i + 1)),
+      streaming_answers: [{ id: 'qa-201', question: '问题 201', answer: '', think: '' }],
+    })
+    store.finalizeAnswer('qa-201', '问题 201', '答案 201')
+
+    const state = useInterviewStore.getState()
+    expect(state.qaPairs).toHaveLength(200)
+    expect(state.qaPairs[0].id).toBe('qa-2')
+    expect(state.qaPairs[199].id).toBe('qa-201')
+    expect(state.qaPairs[199].status).toBe('done')
+    expect(state.currentStreamingId).toBeNull()
+  })
+
+  it('keeps hydration ordered and capped for 0, 199, 200 and 205 completed pairs', () => {
+    const store = useInterviewStore.getState()
+
+    for (const count of [0, 199, 200, 205]) {
+      store.setInitData({
+        transcriptions: [],
+        candidate_answer_segments: [],
+        qa_pairs: Array.from({ length: count }, (_, i) => completedPair(i + 1)),
+      })
+      const state = useInterviewStore.getState()
+      expect(state.qaPairs).toHaveLength(Math.min(count, 200))
+      if (count > 0) {
+        expect(state.qaPairs[0].id).toBe(count > 200 ? 'qa-6' : 'qa-1')
+        expect(state.qaPairs[state.qaPairs.length - 1].id).toBe(`qa-${count}`)
+      }
+    }
+  })
+
+  it('preserves every active pair and newest completed pairs during hydration', () => {
+    const store = useInterviewStore.getState()
+
+    store.setInitData({
+      transcriptions: [],
+      candidate_answer_segments: [],
+      qa_pairs: Array.from({ length: 205 }, (_, i) => completedPair(i + 1)),
+      streaming_answers: [streamingPayload(1), streamingPayload(2)],
+    })
+
+    const state = useInterviewStore.getState()
+    expect(state.qaPairs).toHaveLength(200)
+    expect(state.qaPairs.filter((qa) => qa.status === 'streaming').map((qa) => qa.id)).toEqual(['stream-1', 'stream-2'])
+    expect(state.qaPairs[0].id).toBe('qa-8')
+    expect(state.qaPairs[197].id).toBe('qa-205')
+    expect(state.currentStreamingId).toBe('stream-2')
+  })
+
+  it('preserves all 205 active pairs even when active pairs exceed the cap', () => {
+    const store = useInterviewStore.getState()
+
+    store.setInitData({
+      transcriptions: [],
+      candidate_answer_segments: [],
+      qa_pairs: Array.from({ length: 205 }, (_, i) => completedPair(i + 1)),
+      streaming_answers: Array.from({ length: 205 }, (_, i) => streamingPayload(i + 1)),
+    })
+
+    const state = useInterviewStore.getState()
+    expect(state.qaPairs).toHaveLength(205)
+    expect(state.qaPairs.every((qa) => qa.status === 'streaming')).toBe(true)
+    expect(state.qaPairs[0].id).toBe('stream-1')
+    expect(state.qaPairs[204].id).toBe('stream-205')
+    expect(state.currentStreamingId).toBe('stream-205')
+  })
+
+  it('retains active pairs plus the remaining completed budget on startAnswer', () => {
+    useInterviewStore.setState({
+      qaPairs: [
+        ...Array.from({ length: 199 }, (_, i) => completedPair(i + 1)),
+        { ...completedPair(200), id: 'active-1', status: 'streaming' as const },
+      ],
+      streamingIds: ['active-1'],
+      currentStreamingId: 'active-1',
+    })
+
+    useInterviewStore.getState().startAnswer('active-2', '问题 202')
+
+    const state = useInterviewStore.getState()
+    expect(state.qaPairs).toHaveLength(200)
+    expect(state.qaPairs[0].id).toBe('qa-2')
+    expect(state.qaPairs.filter((qa) => qa.status === 'streaming').map((qa) => qa.id)).toEqual(['active-1', 'active-2'])
+    expect(state.currentStreamingId).toBe('active-2')
+  })
+
+  it('keeps the 199 active plus one completed and 200 active plus zero completed boundaries', () => {
+    const store = useInterviewStore.getState()
+    store.setInitData({
+      transcriptions: [],
+      candidate_answer_segments: [],
+      qa_pairs: Array.from({ length: 50 }, (_, i) => completedPair(i + 1)),
+      streaming_answers: Array.from({ length: 199 }, (_, i) => streamingPayload(i + 1)),
+    })
+    let state = useInterviewStore.getState()
+    expect(state.qaPairs).toHaveLength(200)
+    expect(state.qaPairs.filter((qa) => qa.status === 'streaming')).toHaveLength(199)
+    expect(state.qaPairs.filter((qa) => qa.status === 'done').map((qa) => qa.id)).toEqual(['qa-50'])
+    expect(state.streamingIds).toHaveLength(199)
+    expect(state.currentStreamingId).toBe('stream-199')
+
+    store.setInitData({
+      transcriptions: [],
+      candidate_answer_segments: [],
+      qa_pairs: Array.from({ length: 50 }, (_, i) => completedPair(i + 1)),
+      streaming_answers: Array.from({ length: 200 }, (_, i) => streamingPayload(i + 1)),
+    })
+    state = useInterviewStore.getState()
+    expect(state.qaPairs).toHaveLength(200)
+    expect(state.qaPairs.every((qa) => qa.status === 'streaming')).toBe(true)
+    expect(state.streamingIds).toHaveLength(200)
+    expect(state.currentStreamingId).toBe('stream-200')
+  })
+})

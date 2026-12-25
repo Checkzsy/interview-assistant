@@ -55,6 +55,7 @@ def _deps(
     abort_check=lambda: False,
     flush_commit=None,
     mark_seq_skipped=None,
+    config_snapshot=None,
 ):
     skipped = skipped if skipped is not None else []
     knowledge = knowledge if knowledge is not None else []
@@ -78,6 +79,7 @@ def _deps(
         broadcast=broadcasts.append,
         logger=_Logger(),
         error_logger=_Logger(),
+        config_snapshot=config_snapshot,
     )
 
 
@@ -1927,3 +1929,69 @@ def test_exam_preflight_worker_events_do_not_pollute_session(monkeypatch: pytest
     session = get_session()
     assert session.qa_pairs == []
     assert session.conversation_history == []
+
+
+def test_screen_prompt_cap_uses_dispatch_config_snapshot(monkeypatch: pytest.MonkeyPatch):
+    live_cfg = _cfg()
+    live_cfg.screen_perception_max_text_chars = 9000
+    snapshot = _cfg()
+    snapshot.screen_perception_max_text_chars = 7
+    monkeypatch.setattr(answer_worker, "get_config", lambda: live_cfg)
+
+    wrap_calls: list[tuple[str, int | None]] = []
+
+    def fake_wrap(text: str, *, max_chars: int | None = None):
+        wrap_calls.append((text, max_chars))
+        return f"[wrapped cap={max_chars}] {text}"
+
+    seen: dict[str, object] = {}
+
+    def fake_stream(_model_cfg, messages, **_kwargs):
+        seen["user"] = messages[-1]["content"]
+        yield ("text", "答案")
+
+    monkeypatch.setattr(answer_worker, "wrap_untrusted_screen_text", fake_wrap)
+    monkeypatch.setattr(answer_worker, "chat_stream_single_model", fake_stream)
+
+    broadcasts: list[dict] = []
+    answer_worker.process_question_parallel(
+        ("screen question", None, False, "auto_screen", {"origin": "screen"}),
+        seq=0,
+        model_idx=0,
+        sess_v=0,
+        deps=_deps(broadcasts=broadcasts, config_snapshot=snapshot),
+    )
+
+    assert wrap_calls == [("screen question", 7)]
+    assert "[wrapped cap=7] screen question" in str(seen["user"])
+
+
+def test_screen_prompt_cap_falls_back_to_live_config_without_snapshot(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    live_cfg = _cfg()
+    live_cfg.screen_perception_max_text_chars = 23
+    monkeypatch.setattr(answer_worker, "get_config", lambda: live_cfg)
+
+    wrap_calls: list[tuple[str, int | None]] = []
+
+    def fake_wrap(text: str, *, max_chars: int | None = None):
+        wrap_calls.append((text, max_chars))
+        return f"[wrapped cap={max_chars}] {text}"
+
+    def fake_stream(_model_cfg, _messages, **_kwargs):
+        yield ("text", "答案")
+
+    monkeypatch.setattr(answer_worker, "wrap_untrusted_screen_text", fake_wrap)
+    monkeypatch.setattr(answer_worker, "chat_stream_single_model", fake_stream)
+
+    broadcasts: list[dict] = []
+    answer_worker.process_question_parallel(
+        ("fallback question", None, False, "auto_screen", {"origin": "screen"}),
+        seq=0,
+        model_idx=0,
+        sess_v=0,
+        deps=_deps(broadcasts=broadcasts),
+    )
+
+    assert wrap_calls == [("fallback question", 23)]

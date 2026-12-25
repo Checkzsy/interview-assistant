@@ -466,6 +466,166 @@ def test_refine_persistence_failure_does_not_block_next_commit(
         monkeypatch.undo()
 
 
+def test_refine_commit_session_lookup_failure_preserves_existing_qa(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    session = _seed_original_qa()
+    original_pairs = list(session.qa_pairs)
+    broadcasts: list[dict] = []
+    errors: list[str] = []
+
+    class ErrorRecorder:
+        def info(self, *args, **kwargs):
+            pass
+
+        def warning(self, *args, **kwargs):
+            pass
+
+        def error(self, message, *args, **kwargs):
+            errors.append(message % args if args else str(message))
+
+    def fake_stream(model_cfg, messages, system_prompt=None, **_kwargs):
+        yield ("text", "改写后的答案")
+
+    def fail_get_session():
+        raise RuntimeError("session lookup failed")
+
+    monkeypatch.setattr(answer_worker, "chat_stream_single_model", fake_stream)
+    monkeypatch.setattr(answer_worker, "get_session", fail_get_session)
+    deps = replace(_deps(broadcasts=broadcasts), error_logger=ErrorRecorder())
+
+    answer_worker.process_question_parallel(
+        (
+            "原始问题",
+            None,
+            True,
+            "manual_text",
+            {
+                "origin": "manual_refine",
+                "refine_qa_id": "orig-1",
+                "refine_action": "shorter",
+                "refine_original_question": "原始问题",
+                "refine_original_answer": "原始回答",
+            },
+        ),
+        seq=9,
+        model_idx=0,
+        sess_v=0,
+        deps=deps,
+    )
+
+    assert session.qa_pairs == original_pairs
+    assert [qa.id for qa in session.qa_pairs] == ["orig-1"]
+    assert any("_commit_refine failed" in message for message in errors)
+    assert any("session lookup failed" in message for message in errors)
+    assert any(event.get("type") == "answer_error" for event in broadcasts)
+    assert not any(event.get("type") == "answer_done" for event in broadcasts)
+
+
+def test_refine_commit_failure_restores_full_qa_snapshot_at_capacity(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    reset_session()
+    session = get_session()
+    session.add_qa(
+        "原始问题",
+        "原始回答",
+        qa_id="orig-1",
+        source="manual_text",
+        model_name="模型一",
+    )
+    for index in range(79):
+        session.add_qa(
+            f"填充问题 {index}",
+            f"填充回答 {index}",
+            qa_id=f"filler-{index}",
+            source="manual_text",
+            model_name="模型一",
+        )
+    original_pairs = list(session.qa_pairs)
+    original_ids = [qa.id for qa in original_pairs]
+    assert len(original_pairs) == 80
+    broadcasts: list[dict] = []
+
+    def fake_stream(model_cfg, messages, system_prompt=None, **_kwargs):
+        yield ("text", "改写后的答案")
+
+    def fail_on_answer_done(event):
+        broadcasts.append(event)
+        if event.get("type") == "answer_done":
+            raise RuntimeError("broadcast failed after add_qa")
+
+    monkeypatch.setattr(answer_worker, "chat_stream_single_model", fake_stream)
+    deps = replace(_deps(broadcasts=broadcasts), broadcast=fail_on_answer_done)
+
+    answer_worker.process_question_parallel(
+        (
+            "原始问题",
+            None,
+            True,
+            "manual_text",
+            {
+                "origin": "manual_refine",
+                "refine_qa_id": "orig-1",
+                "refine_action": "shorter",
+                "refine_original_question": "原始问题",
+                "refine_original_answer": "原始回答",
+            },
+        ),
+        seq=9,
+        model_idx=0,
+        sess_v=0,
+        deps=deps,
+    )
+
+    assert len(session.qa_pairs) == 80
+    assert [qa.id for qa in session.qa_pairs] == original_ids
+    assert [id(qa) for qa in session.qa_pairs] == [id(qa) for qa in original_pairs]
+    assert any(event.get("type") == "answer_error" for event in broadcasts)
+    assert not any(qa.id not in set(original_ids) for qa in session.qa_pairs)
+
+
+def test_refine_commit_skips_when_session_is_no_longer_current(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    session = _seed_original_qa()
+    original_pairs = list(session.qa_pairs)
+    broadcasts: list[dict] = []
+
+    def fake_stream(model_cfg, messages, system_prompt=None, **_kwargs):
+        yield ("text", "改写后的答案")
+
+    monkeypatch.setattr(answer_worker, "chat_stream_single_model", fake_stream)
+    deps = replace(
+        _deps(broadcasts=broadcasts),
+        is_session_current=lambda _version: False,
+    )
+
+    answer_worker.process_question_parallel(
+        (
+            "原始问题",
+            None,
+            True,
+            "manual_text",
+            {
+                "origin": "manual_refine",
+                "refine_qa_id": "orig-1",
+                "refine_action": "shorter",
+                "refine_original_question": "原始问题",
+                "refine_original_answer": "原始回答",
+            },
+        ),
+        seq=9,
+        model_idx=0,
+        sess_v=0,
+        deps=deps,
+    )
+
+    assert session.qa_pairs == original_pairs
+    assert [qa.id for qa in session.qa_pairs] == ["orig-1"]
+    assert not any(event.get("type") == "answer_done" for event in broadcasts)
+
+
 def test_refine_routes_reject_qa_still_streaming(monkeypatch: pytest.MonkeyPatch):
     assist_routes = importlib.import_module("api.assist.routes")
     from api.assist import streaming_registry

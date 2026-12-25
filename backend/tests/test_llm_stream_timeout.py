@@ -193,10 +193,199 @@ def test_http_fallback_closes_underlying_response(monkeypatch, setup_stream):
         raise TypeError("unexpected by_alias")
 
     monkeypatch.setattr(streaming, "get_client_for_model", lambda *_args: S(chat=S(completions=S(create=sdk_failure))))
-    monkeypatch.setattr(streaming.requests, "post", lambda *_args, **_kwargs: HTTPResponse())
+    monkeypatch.setattr(streaming, "_get_http_session", lambda: S(post=lambda *_args, **_kwargs: HTTPResponse()))
     with pytest.raises(streaming.LLMError, match="首块响应超时"):
         list(_generate(setup_stream, "single"))
     assert response.close_calls == 1
+
+
+def test_http_fallback_consumer_close_releases_response(monkeypatch, setup_stream):
+    lines = [
+        b'data: {"choices":[{"delta":{"content":"first"}}]}',
+        b'data: {"choices":[{"delta":{"content":"second"}}]}',
+        b"data: [DONE]",
+    ]
+
+    class HTTPResponse:
+        status_code = 200
+
+        def __init__(self):
+            self.close_calls = 0
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+        def iter_lines(self, decode_unicode=False):
+            return iter(lines)
+
+        def close(self):
+            self.close_calls += 1
+
+    response = HTTPResponse()
+
+    def sdk_failure(**_kwargs):
+        raise TypeError("unexpected by_alias")
+
+    monkeypatch.setattr(streaming, "get_client_for_model", lambda *_args: S(chat=S(completions=S(create=sdk_failure))))
+    monkeypatch.setattr(streaming, "_get_http_session", lambda: S(post=lambda *_args, **_kwargs: response))
+    generator = _generate(setup_stream, "single")
+    assert next(generator) == ("text", "first")
+
+    generator.close()
+
+    assert response.close_calls == 1
+
+
+def test_http_stream_session_is_thread_local(monkeypatch, setup_stream):
+    created = []
+
+    class FakeSession:
+        def __init__(self):
+            created.append(self)
+
+    monkeypatch.setattr(streaming, "_http_session_local", threading.local())
+    monkeypatch.setattr(streaming.requests, "Session", FakeSession)
+
+    first = streaming._get_http_session()
+    assert streaming._get_http_session() is first
+
+    results = []
+    worker = threading.Thread(target=lambda: results.append(streaming._get_http_session()))
+    worker.start()
+    worker.join(2.0)
+
+    assert not worker.is_alive()
+    assert len(created) == 2
+    assert results and results[0] is not first
+
+
+def test_http_post_delegates_to_thread_local_session(monkeypatch):
+    captured = {}
+    sentinel = object()
+
+    class FakeSession:
+        def post(self, *args, **kwargs):
+            captured["args"] = args
+            captured["kwargs"] = kwargs
+            return sentinel
+
+    monkeypatch.setattr(streaming, "_get_http_session", lambda: FakeSession())
+
+    result = streaming._http_post(
+        "https://example.test/chat/completions",
+        headers={"Authorization": "Bearer k"},
+        json={"model": "m"},
+        stream=True,
+        timeout=(1, 2),
+    )
+
+    assert result is sentinel
+    assert captured["args"] == ("https://example.test/chat/completions",)
+    assert captured["kwargs"]["stream"] is True
+    assert captured["kwargs"]["timeout"] == (1, 2)
+
+
+def test_vision_http_uses_shared_post_and_closes_response(monkeypatch):
+    calls = []
+    events = []
+
+    class FakeResponse:
+        status_code = 200
+        text = ""
+
+        def __enter__(self):
+            events.append("enter")
+            return self
+
+        def __exit__(self, *_args):
+            events.append("exit")
+            return False
+
+        def json(self):
+            return {"choices": [{"message": {"content": " 识别结果 "}}]}
+
+    class FakeSession:
+        def post(self, url, **kwargs):
+            calls.append((url, kwargs))
+            return FakeResponse()
+
+    monkeypatch.setattr(streaming, "_get_http_session", lambda: FakeSession())
+    monkeypatch.setattr(
+        streaming.requests,
+        "post",
+        lambda *_args, **_kwargs: (_ for _ in ()).throw(AssertionError("direct requests.post bypassed _http_post")),
+    )
+    model = S(api_base_url="https://example.test/v1", api_key="k", model="vision-model")
+    messages = [{"role": "user", "content": "请识别"}]
+
+    result = streaming._vision_via_http(model, messages)
+
+    assert result == "识别结果"
+    assert len(calls) == 1
+    url, kwargs = calls[0]
+    assert url == "https://example.test/v1/chat/completions"
+    assert kwargs["timeout"] == (10, 120)
+    assert kwargs["json"] == {
+        "model": "vision-model",
+        "messages": messages,
+        "max_tokens": 4096,
+        "temperature": 0,
+    }
+    assert events == ["enter", "exit"]
+
+
+def test_vision_loop_reuses_thread_local_session(monkeypatch):
+    sessions = []
+    calls = []
+    closed = []
+
+    class FakeResponse:
+        status_code = 200
+        text = ""
+
+        def __init__(self, index):
+            self.index = index
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            closed.append(self.index)
+            return False
+
+        def json(self):
+            return {"choices": [{"message": {"content": f" page-{self.index} "}}]}
+
+    class FakeSession:
+        def __init__(self):
+            sessions.append(self)
+
+        def post(self, url, **kwargs):
+            calls.append((self, url, kwargs))
+            return FakeResponse(len(calls))
+
+    monkeypatch.setattr(streaming, "_http_session_local", threading.local())
+    monkeypatch.setattr(streaming.requests, "Session", FakeSession)
+    model = S(api_base_url="https://example.test/v1", api_key="k", model="vision-model")
+
+    results = [
+        streaming._vision_via_http(model, [{"role": "user", "content": f"page {i}"}])
+        for i in range(3)
+    ]
+
+    assert results == ["page-1", "page-2", "page-3"]
+    assert len(sessions) == 1
+    assert [session for session, _, _ in calls] == [sessions[0]] * 3
+    assert [url for _, url, _ in calls] == ["https://example.test/v1/chat/completions"] * 3
+    assert [kwargs["json"]["messages"][0]["content"] for _, _, kwargs in calls] == [
+        "page 0",
+        "page 1",
+        "page 2",
+    ]
+    assert closed == [1, 2, 3]
 
 
 def test_client_has_explicit_timeouts_and_no_sdk_retries(monkeypatch, setup_stream):

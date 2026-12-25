@@ -177,4 +177,49 @@ describe('ApplicationsTable', () => {
 
     expect(openReviews).toHaveBeenCalledWith(expect.objectContaining({ id: 1 }))
   })
+
+  it('offers city and position suggestions in the core edit form and saves free-text values', async () => {
+    const onPatch = vi.fn().mockResolvedValue(true)
+
+    render(
+      <ApplicationsTable
+        applications={[app()]}
+        citySuggestions={['Shanghai', 'Beijing']}
+        positionSuggestions={['Frontend Engineer', 'Data Scientist']}
+        offerByAppId={new Map()}
+        onPatch={onPatch}
+        onDelete={vi.fn()}
+        onOpenOffer={vi.fn()}
+        onOpenReviews={vi.fn()}
+        search=""
+        selectedId={1}
+        onSelect={vi.fn()}
+        compactDetailLayout={false}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: '编辑核心信息' }))
+
+    const cityInput = screen.getByPlaceholderText('Remote / 上海')
+    const positionInput = document.querySelector<HTMLInputElement>('input[list="application-edit-position-suggestions"]')
+    expect(positionInput).not.toBeNull()
+    const cityOptions = Array.from(
+      document.getElementById(cityInput.getAttribute('list') ?? '')?.querySelectorAll('option') ?? [],
+    ).map((option) => option.getAttribute('value'))
+    const positionOptions = Array.from(
+      document.getElementById(positionInput?.getAttribute('list') ?? '')?.querySelectorAll('option') ?? [],
+    ).map((option) => option.getAttribute('value'))
+
+    expect(cityOptions).toEqual(['Shanghai', 'Beijing'])
+    expect(positionOptions).toEqual(['Frontend Engineer', 'Data Scientist'])
+
+    fireEvent.change(cityInput, { target: { value: 'Chengdu' } })
+    fireEvent.change(positionInput!, { target: { value: 'Platform Engineer' } })
+    fireEvent.click(screen.getAllByRole('button', { name: '保存核心信息' })[0])
+
+    await vi.waitFor(() => expect(onPatch).toHaveBeenCalledWith(1, expect.objectContaining({
+      city: 'Chengdu',
+      position: 'Platform Engineer',
+    })))
+  })
 })

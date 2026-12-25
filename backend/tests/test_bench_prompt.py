@@ -233,3 +233,63 @@ def test_bench_style_preset_override_restores_after_exception(monkeypatch, tmp_p
     assert observed == ["structured_star"]
     assert cfg.answer_style_preset == "concise_conversational"
     assert config_path.read_bytes() == before
+
+
+def test_bench_no_models_writes_not_run_report(monkeypatch, tmp_path):
+    _setup_isolated_bench_config(monkeypatch, tmp_path, "default")
+    monkeypatch.setattr(bench_prompt, "_disable_ws_broadcast", lambda: None)
+    monkeypatch.setattr(bench_prompt, "_load_enabled_models", lambda _model_filter: [])
+    out_path = tmp_path / "no_models.md"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        [
+            "bench_prompt",
+            "--style-preset",
+            "structured_star",
+            "--category",
+            "complete,resume_deepdive,followup",
+            "--out",
+            str(out_path),
+        ],
+    )
+
+    with pytest.raises(SystemExit) as exc_info:
+        bench_prompt.main()
+
+    assert exc_info.value.code == 2
+    report = out_path.read_text(encoding="utf-8")
+    assert "未运行（缺可用模型）" in report
+    assert "style_preset=structured_star" in report
+    assert "complete,resume_deepdive,followup" in report
+    assert "没有可用的启用模型" in report
+    for metric in (
+        "first_sentence_is_compliant",
+        "has_preamble_phrase",
+        "word_count_cn",
+        "Total requests",
+        "## Summary",
+    ):
+        assert metric not in report
+
+
+def test_bench_no_models_reports_out_write_failure(monkeypatch, tmp_path, capsys):
+    _setup_isolated_bench_config(monkeypatch, tmp_path, "default")
+    monkeypatch.setattr(bench_prompt, "_disable_ws_broadcast", lambda: None)
+    monkeypatch.setattr(bench_prompt, "_load_enabled_models", lambda _model_filter: [])
+    out_path = tmp_path / "out_is_directory"
+    out_path.mkdir()
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["bench_prompt", "--out", str(out_path)],
+    )
+
+    with pytest.raises(SystemExit) as exc_info:
+        bench_prompt.main()
+
+    assert exc_info.value.code == 2
+    err = capsys.readouterr().err
+    assert "没有可用的启用模型" in err
+    assert "写入未运行报告失败" in err
+    assert str(out_path) in err

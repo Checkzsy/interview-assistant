@@ -5,6 +5,7 @@ import numpy as np
 import queue
 import time
 import threading
+from collections import deque
 from dataclasses import dataclass
 from difflib import SequenceMatcher
 from typing import Any, Callable, Literal, Optional
@@ -107,6 +108,7 @@ _skipped_commit_seqs: set[int] = set()
 _next_commit_seq = 0
 _next_submit_seq = 0
 _commit_lock = threading.Lock()
+_commit_failures: deque[tuple[int, Exception]] = deque(maxlen=32)
 
 _recent_asr_turn_monos: list[float] = []
 _knowledge_worker: Optional[BoundedTaskWorker] = None
@@ -691,12 +693,17 @@ def _physical_busy_models_locked() -> set[int]:
     return scheduler_physical_busy_models(_in_flight_tasks)
 
 
+def _record_commit_failure(seq: int, exc: Exception) -> None:
+    _commit_failures.append((seq, exc))
+
+
 def _drain_commit_queue_locked():
     global _next_commit_seq
     _next_commit_seq = drain_commit_queue(
         _commit_buffer,
         _skipped_commit_seqs,
         _next_commit_seq,
+        on_error=_record_commit_failure,
     )
 
 

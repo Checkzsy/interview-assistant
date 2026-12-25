@@ -1,7 +1,7 @@
 const { app, BrowserWindow, globalShortcut, Tray, Menu, nativeImage, ipcMain, screen, clipboard, shell } = require('electron');
 const { spawn } = require('child_process');
 const { createClipboardWatcher } = require('./clipboard-watch');
-const { createStartupReveal } = require('./startupWindow');
+const { createStartupReveal, createOverlayPrewarmRelease } = require('./startupWindow');
 const os = require('os');
 const path = require('path');
 const http = require('http');
@@ -176,6 +176,13 @@ const overlayTopmostWatchdog = createTopmostWatchdog({
   getWindow: () => overlayWindow,
   applyTopMost,
   intervalMs: OVERLAY_TOPMOST_INTERVAL_MS,
+});
+
+const overlayPrewarmRelease = createOverlayPrewarmRelease({
+  getWindow: () => overlayWindow,
+  onDestroy: (win) => {
+    if (overlayWindow === win) overlayWindow = null;
+  },
 });
 
 function syncOverlayTopmostWatchdog() {
@@ -770,14 +777,30 @@ function createWindow() {
   });
 }
 
+function cancelOverlayPrewarm() {
+  if (overlayPrewarmTimer) {
+    clearTimeout(overlayPrewarmTimer);
+    overlayPrewarmTimer = null;
+  }
+  overlayPrewarmRelease.cancel();
+}
+
 function scheduleOverlayPrewarm() {
   if (overlayPrewarmTimer) return;
   overlayPrewarmTimer = setTimeout(() => {
     overlayPrewarmTimer = null;
     if (overlayWindow && !overlayWindow.isDestroyed()) return;
+    let lease = null;
     try {
-      createOverlayWindow();
+      lease = overlayPrewarmRelease.createLease();
+      const win = createOverlayWindow({ prewarmLease: lease });
+      if (win && !win.isDestroyed() && !win.isVisible()
+        && overlayPrewarmRelease.schedule(win, lease)) {
+        return;
+      }
+      overlayPrewarmRelease.cancel(lease);
     } catch (error) {
+      if (lease) overlayPrewarmRelease.cancel(lease);
       console.warn('overlay preheat failed:', error?.message || error);
     }
   }, 1500);
@@ -811,7 +834,9 @@ function scheduleUpdateCleanup() {
 }
 
 function createOverlayWindow() {
+  const { prewarmLease = null } = arguments[0] || {};
   if (overlayWindow && !overlayWindow.isDestroyed()) {
+    if (prewarmLease) overlayPrewarmRelease.cancel(prewarmLease);
     return overlayWindow;
   }
 
@@ -821,7 +846,7 @@ function createOverlayWindow() {
   // 透明浮窗: 视觉上能看到桌面, 需要 transparent: true + alpha=0 背景.
   // 注意: setContentProtection 在 macOS 的透明窗口上只是 best effort,
   // 对部分截图路径 (尤其是 ScreenCaptureKit) 可能无效; 这是 OS 级限制.
-  overlayWindow = new BrowserWindow({
+  const win = overlayWindow = new BrowserWindow({
     width: initialBounds.width,
     height: initialBounds.height,
     x: initialBounds.x,
@@ -868,54 +893,57 @@ function createOverlayWindow() {
     } catch { /* older electron */ }
   }
 
-  overlayWindow._overlayReady = false;
+  win._overlayReady = false;
+  if (prewarmLease) overlayPrewarmRelease.attach(win, prewarmLease);
 
   overlayWindow.once('ready-to-show', () => {
-    if (!overlayWindow || overlayWindow.isDestroyed()) return;
-    applyOverlayVisuals(overlayWindow);
-    overlayWindow.setFocusable(false);
-    overlayWindow.setAlwaysOnTop(true, 'screen-saver', FRONT_REASSERT_LEVEL);
+    if (overlayWindow !== win || win.isDestroyed()) return;
+    applyOverlayVisuals(win);
+    win.setFocusable(false);
+    win.setAlwaysOnTop(true, 'screen-saver', FRONT_REASSERT_LEVEL);
   });
   // reload / 重新导航是生命周期转换：先关闭穿透再让新 renderer 接管，避免旧状态残留。
   overlayWindow.webContents.on('did-start-loading', () => {
-    if (!overlayWindow || overlayWindow.isDestroyed()) return;
-    overlayWindow._overlayReady = false;
+    if (overlayWindow !== win || win.isDestroyed()) return;
+    win._overlayReady = false;
     overlayPassthroughController.setEnabled(false);
     syncOverlayPassthroughMenu();
   });
   overlayWindow.webContents.on('render-process-gone', () => {
-    if (!overlayWindow || overlayWindow.isDestroyed()) return;
+    if (overlayWindow !== win || win.isDestroyed()) return;
     // 保留当前穿透状态，托盘复选项仍可恢复；但不能再从这个窗口开启。
-    overlayWindow._overlayReady = false;
+    win._overlayReady = false;
     syncOverlayPassthroughMenu();
   });
-  overlayWindow.loadURL(`${SERVER_URL}?overlay=1`);
+  win.loadURL(`${SERVER_URL}?overlay=1`);
   overlayWindow.webContents.on('did-finish-load', () => {
-    if (!overlayWindow || overlayWindow.isDestroyed()) return;
-    applyOverlayVisuals(overlayWindow);
-    overlayWindow.setFocusable(false);
+    if (overlayWindow !== win || win.isDestroyed()) return;
+    applyOverlayVisuals(win);
+    win.setFocusable(false);
     if (lastOverlayState) {
-      overlayWindow.webContents.send('overlay-state', lastOverlayState);
+      win.webContents.send('overlay-state', lastOverlayState);
     }
     setTimeout(() => {
-      if (!overlayWindow || overlayWindow.isDestroyed()) return;
-      overlayWindow._overlayReady = true;
+      if (overlayWindow !== win || win.isDestroyed()) return;
+      win._overlayReady = true;
       syncOverlayPassthroughMenu();
       // 重新加载/首次就绪后恢复用户的穿透偏好，且不写入偏好本身。
       applyOverlayPassthroughPreference();
-      if (consumePendingOverlayShow(overlayWindow, lastOverlayState?.visible)) {
+      if (consumePendingOverlayShow(win, lastOverlayState?.visible)) {
         showOverlayWindow();
       }
     }, process.platform === 'win32' ? 120 : 0);
   });
   overlayWindow.on('show', () => {
-    if (!overlayWindow || overlayWindow.isDestroyed()) return;
-    applyOverlayVisuals(overlayWindow);
-    overlayWindow.setFocusable(false);
+    if (overlayWindow !== win || win.isDestroyed()) return;
+    applyOverlayVisuals(win);
+    win.setFocusable(false);
   });
 
   overlayWindow.on('closed', () => {
     // 窗口已销毁后不再碰 native；同时清理瞬态状态和恢复键所有权。
+    if (overlayWindow !== win) return;
+    overlayPrewarmRelease.cancel();
     shortcutRegistry.unregister('toggleOverlayPassthrough');
     overlayWindow = null;
     overlayPassthroughController.setEnabled(false);
@@ -930,14 +958,19 @@ function createOverlayWindow() {
     if (_blurTimer) { clearTimeout(_blurTimer); _blurTimer = null; }
     overlayTopmostWatchdog.stop();
   });
-  overlayWindow.on('moved', () => schedulePersistOverlayPosition());
-  overlayWindow.on('resize', () => schedulePersistOverlayPosition());
-  overlayWindow.on('focus', () => {
+  overlayWindow.on('moved', () => {
+    if (overlayWindow === win) schedulePersistOverlayPosition();
+  });
+  win.on('resize', () => {
+    if (overlayWindow === win) schedulePersistOverlayPosition();
+  });
+  win.on('focus', () => {
+    if (overlayWindow !== win) return;
     if (_blurTimer) clearTimeout(_blurTimer);
     _blurTimer = setTimeout(() => {
       _blurTimer = null;
-      if (!_overlayDragging && overlayWindow && !overlayWindow.isDestroyed()) {
-        overlayWindow.blur();
+      if (!_overlayDragging && overlayWindow === win && !win.isDestroyed()) {
+        win.blur();
       }
     }, 150);
   });
@@ -969,6 +1002,7 @@ function sendShortcutsState() {
 }
 
 function showOverlayWindow() {
+  cancelOverlayPrewarm();
   if (!overlayWindow || overlayWindow.isDestroyed()) return;
   // 穿透恢复失败的窗口不可复用：仍在穿透时 show 出来只会吞掉用户点击。
   if (overlayWindow._overlayInputFaulted) {
@@ -1890,6 +1924,7 @@ app.on('will-quit', () => {
     clearTimeout(overlayPrewarmTimer);
     overlayPrewarmTimer = null;
   }
+  overlayPrewarmRelease.dispose();
   if (updateCleanupTimer) {
     clearTimeout(updateCleanupTimer);
     updateCleanupTimer = null;

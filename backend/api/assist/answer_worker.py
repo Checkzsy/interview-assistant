@@ -665,8 +665,11 @@ def _process_question_parallel(
         deps.logger.info("ANSWER_CANCEL_BEFORE_START id=%s", qa_id)
         deps.mark_seq_skipped(seq)
         return
+    # Prefer the dispatch-time snapshot.  Falling back to get_config keeps
+    # this worker usable from older callers/tests that invoke it directly.
+    cfg = deps.config_snapshot if deps.config_snapshot is not None else get_config()
     try:
-        screen_prompt_cap = max(1, int(getattr(get_config(), "screen_perception_max_text_chars", 4000)))
+        screen_prompt_cap = max(1, int(getattr(cfg, "screen_perception_max_text_chars", 4000)))
     except Exception:
         screen_prompt_cap = 4000
     prompt_text = (
@@ -697,9 +700,6 @@ def _process_question_parallel(
             except Exception as exc:  # noqa: BLE001
                 deps.error_logger.warning("exam preflight event record failed: %s", exc)
 
-    # Prefer the dispatch-time snapshot.  Falling back to get_config keeps
-    # this worker usable from older callers/tests that invoke it directly.
-    cfg = deps.config_snapshot if deps.config_snapshot is not None else get_config()
     model_cfg = deps.model_cfg_snapshot
     if model_cfg is None and (model_idx < 0 or model_idx >= len(cfg.models)):
         deps.error_logger.warning(
@@ -886,21 +886,26 @@ def _process_question_parallel(
             return
 
         def _commit_refine():
-            pre_qa_len = 0
+            # qa_pairs mutations are serialized by conversation_lock; this
+            # commit also runs under _commit_lock.
+            session = None
+            pre_qa_pairs = None
+            added_qa_id = None
             try:
                 if not deps.is_session_current(sess_v):
                     streaming_registry.clear(qa_id)
                     return
                 with conversation_lock:
                     session = get_session()
-                    pre_qa_len = len(session.qa_pairs)
-                    session.add_qa(
+                    pre_qa_pairs = list(session.qa_pairs)
+                    added_qa = session.add_qa(
                         display_question,
                         full_answer,
                         qa_id=qa_id,
                         source=source,
                         model_name=model_cfg.name,
                     )
+                    added_qa_id = added_qa.id
                 _broadcast(
                     {
                         "type": "answer_done",
@@ -924,10 +929,27 @@ def _process_question_parallel(
                     }
                 )
             except Exception as exc:
-                with conversation_lock:
-                    session = get_session()
-                    if len(session.qa_pairs) > pre_qa_len:
-                        session.qa_pairs.pop()
+                if session is not None and pre_qa_pairs is not None:
+                    try:
+                        with conversation_lock:
+                            session.qa_pairs = list(pre_qa_pairs)
+                            rollback_removed_added = added_qa_id is None or all(
+                                qa.id != added_qa_id for qa in session.qa_pairs
+                            )
+                        if not rollback_removed_added:
+                            deps.error_logger.error(
+                                "_commit_refine rollback did not remove added qa id=%s seq=%d",
+                                added_qa_id,
+                                seq,
+                            )
+                    except Exception as rollback_exc:
+                        deps.error_logger.error(
+                            "_commit_refine rollback failed for id=%s seq=%d: %s",
+                            qa_id,
+                            seq,
+                            rollback_exc,
+                            exc_info=True,
+                        )
                 deps.error_logger.error(
                     "_commit_refine failed for id=%s seq=%d: %s",
                     qa_id,

@@ -44,6 +44,8 @@ import { isLightColorScheme } from '@/lib/colorScheme'
 
 type Props = {
   applications: Application[]
+  citySuggestions?: string[]
+  positionSuggestions?: string[]
   offerByAppId: Map<number, Offer>
   onPatch: (id: number, patch: Partial<Application>) => void | Promise<boolean>
   onDelete: (id: number) => void
@@ -64,6 +66,8 @@ type Props = {
 
 export default function ApplicationsTable({
   applications,
+  citySuggestions = [],
+  positionSuggestions = [],
   offerByAppId,
   onPatch,
   onDelete,
@@ -941,19 +945,31 @@ export default function ApplicationsTable({
                     <label className="flex flex-col gap-1.5 text-xs text-text-secondary">
                       岗位名称
                       <input
+                        list="application-edit-position-suggestions"
                         value={draft.position}
                         onChange={(e) => setDraft({ ...draft, position: e.target.value })}
                         className={inputClass}
                       />
+                      <datalist id="application-edit-position-suggestions">
+                        {positionSuggestions.map((position) => (
+                          <option key={position} value={position} />
+                        ))}
+                      </datalist>
                     </label>
                     <label className="flex flex-col gap-1.5 text-xs text-text-secondary">
                       城市
                       <input
+                        list="application-edit-city-suggestions"
                         value={draft.city}
                         onChange={(e) => setDraft({ ...draft, city: e.target.value })}
                         placeholder="Remote / 上海"
                         className={inputClass}
                       />
+                      <datalist id="application-edit-city-suggestions">
+                        {citySuggestions.map((city) => (
+                          <option key={city} value={city} />
+                        ))}
+                      </datalist>
                     </label>
                     <label className="flex flex-col gap-1.5 text-xs text-text-secondary">
                       当前阶段

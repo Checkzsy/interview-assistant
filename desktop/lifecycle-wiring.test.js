@@ -6,10 +6,13 @@
 //  - 正常/更新退出先关 stdin 等真实退出，不再 POST /api/stop
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
 const path = require('node:path');
 const {
   createStartupReveal,
+  createOverlayPrewarmRelease,
+  OVERLAY_PREWARM_IDLE_MS,
   STARTUP_REVEAL_TIMEOUT_MS,
   WINDOWS_REVEAL_DELAY_MS,
   MAIN_WINDOW_UNAVAILABLE_REASON,
@@ -201,6 +204,229 @@ test('startup reveal timeout dismisses splash and resets state if ready-to-show 
     assert.equal(harness.state.failureReason, null, '主窗可用时不得误报启动失败');
     assert.equal(harness.timers.size, 0, '超时后不得残留定时器');
   }
+});
+
+function createPrewarmHarness() {
+  const timers = new Map();
+  let nextTimerId = 1;
+  let currentWindow = null;
+  const makeWindow = () => {
+    const state = { destroyed: false, visible: false, destroyCalls: 0 };
+    const win = new EventEmitter();
+    win.webContents = new EventEmitter();
+    win.state = state;
+    win.isDestroyed = () => state.destroyed;
+    win.isVisible = () => state.visible;
+    win.destroy = () => {
+      state.destroyed = true;
+      state.destroyCalls++;
+      win.emit('closed');
+    };
+    return win;
+  };
+  const release = createOverlayPrewarmRelease({
+    getWindow: () => currentWindow,
+    setTimer: (fn, ms) => {
+      const id = nextTimerId++;
+      timers.set(id, { fn, ms });
+      return id;
+    },
+    clearTimer: (id) => timers.delete(id),
+    onDestroy: (target) => {
+      if (currentWindow === target) currentWindow = null;
+    },
+  });
+  const fireTimer = () => {
+    const entry = [...timers.entries()][0];
+    assert.ok(entry, 'expected a prewarm idle timer');
+    timers.delete(entry[0]);
+    entry[1].fn();
+  };
+  return {
+    timers,
+    makeWindow,
+    release,
+    fireTimer,
+    get current() { return currentWindow; },
+    set current(win) { currentWindow = win; },
+  };
+}
+
+test('overlay prewarm release destroys only the hidden current window at idle expiry', () => {
+  const h = createPrewarmHarness();
+  const win = h.makeWindow();
+  const lease = h.release.createLease();
+  h.current = win;
+
+  assert.equal(h.release.attach(win, lease), true);
+  assert.equal(h.release.schedule(win, lease), true);
+  assert.equal(h.timers.size, 1);
+  const timer = [...h.timers.values()][0];
+  assert.equal(timer.ms, OVERLAY_PREWARM_IDLE_MS);
+  h.fireTimer();
+
+  assert.equal(win.state.destroyCalls, 1);
+  assert.equal(win.state.destroyed, true);
+  assert.equal(h.current, null);
+  assert.equal(h.release.isActive(lease), false);
+});
+
+test('overlay prewarm ready/load/show event sequence cancels lease and late load cannot rearm', () => {
+  const h = createPrewarmHarness();
+  const win = h.makeWindow();
+  const lease = h.release.createLease();
+  h.current = win;
+
+  assert.equal(h.release.attach(win, lease), true);
+  win.emit('ready-to-show');
+  assert.equal(h.timers.size, 1);
+  const firstTimerId = [...h.timers.keys()][0];
+  win.webContents.emit('did-finish-load');
+  assert.equal(h.timers.size, 1);
+  const secondTimerId = [...h.timers.keys()][0];
+  assert.notEqual(secondTimerId, firstTimerId, 'did-finish-load must reset the hidden prewarm idle timer');
+
+  win.state.visible = true;
+  win.emit('show');
+  assert.equal(h.timers.size, 0);
+  assert.equal(h.release.isActive(lease), false);
+  win.webContents.emit('did-finish-load');
+  win.emit('show');
+  assert.equal(h.timers.size, 0);
+  assert.equal(win.state.destroyCalls, 0);
+});
+
+test('overlay prewarm cancellation before ready blocks late ready and load rearm', () => {
+  const h = createPrewarmHarness();
+  const win = h.makeWindow();
+  const lease = h.release.createLease();
+  h.current = win;
+
+  assert.equal(h.release.attach(win, lease), true);
+  win.emit('ready-to-show');
+  assert.equal(h.timers.size, 1);
+  h.release.cancel();
+  assert.equal(h.timers.size, 0);
+  win.webContents.emit('did-finish-load');
+  assert.equal(h.timers.size, 0);
+  assert.equal(h.release.isActive(lease), false);
+  assert.equal(win.state.destroyCalls, 0);
+});
+
+test('ordinary hidden overlay is never scheduled for prewarm release', () => {
+  const h = createPrewarmHarness();
+  const userWindow = h.makeWindow();
+  h.current = userWindow;
+
+  userWindow.emit('ready-to-show');
+  userWindow.webContents.emit('did-finish-load');
+  userWindow.emit('show');
+  assert.equal(h.timers.size, 0);
+  assert.equal(userWindow.state.destroyCalls, 0);
+  assert.equal(h.release.schedule(userWindow, h.release.createLease()), false, 'an unattached lease must not adopt a user window');
+  assert.equal(h.timers.size, 0);
+
+  const createStart = MAIN_SOURCE.indexOf('function createOverlayWindow(');
+  const createEnd = MAIN_SOURCE.indexOf('\nfunction sendOverlayState', createStart);
+  assert.ok(createStart !== -1 && createEnd > createStart);
+  const createBody = MAIN_SOURCE.slice(createStart, createEnd);
+  assert.ok(createBody.includes('if (prewarmLease) overlayPrewarmRelease.attach(win, prewarmLease)'));
+  assert.ok(!createBody.includes('overlayPrewarmRelease.schedule('), 'createOverlayWindow must not schedule non-prewarm windows');
+});
+
+test('overlay prewarm lease is single owner and cannot adopt a user window', () => {
+  const h = createPrewarmHarness();
+  const prewarmed = h.makeWindow();
+  const userWindow = h.makeWindow();
+  const lease = h.release.createLease();
+  h.current = prewarmed;
+
+  assert.equal(h.release.attach(prewarmed, lease), true);
+  assert.equal(h.release.schedule(prewarmed, lease), true);
+  assert.equal(h.timers.size, 1);
+  assert.equal(h.release.schedule(userWindow, lease), false);
+  assert.equal(h.release.attach(userWindow, lease), false);
+  h.release.cancel(lease);
+  assert.equal(h.timers.size, 0);
+  assert.equal(h.release.schedule(userWindow, lease), false);
+
+  h.current = userWindow;
+  userWindow.emit('ready-to-show');
+  userWindow.webContents.emit('did-finish-load');
+  assert.equal(h.timers.size, 0);
+  assert.equal(userWindow.state.destroyCalls, 0);
+});
+
+test('stale prewarm window events cannot cancel or rearm a replacement timer', () => {
+  const h = createPrewarmHarness();
+  const oldWindow = h.makeWindow();
+  const oldLease = h.release.createLease();
+  h.current = oldWindow;
+  assert.equal(h.release.attach(oldWindow, oldLease), true);
+  oldWindow.emit('ready-to-show');
+  assert.equal(h.timers.size, 1);
+  const oldTimer = [...h.timers.values()][0];
+
+  const freshWindow = h.makeWindow();
+  const freshLease = h.release.createLease();
+  assert.equal(h.release.isActive(oldLease), false, 'creating a new lease must revoke older leases');
+  h.current = freshWindow;
+  assert.equal(h.release.attach(freshWindow, freshLease), true);
+  freshWindow.emit('ready-to-show');
+  assert.equal(h.timers.size, 1);
+
+  oldWindow.webContents.emit('did-finish-load');
+  oldWindow.emit('show');
+  oldWindow.emit('closed');
+  oldTimer.fn();
+  assert.equal(h.current, freshWindow);
+  assert.equal(h.timers.size, 1);
+  assert.equal(freshWindow.state.destroyCalls, 0);
+  h.fireTimer();
+  assert.equal(freshWindow.state.destroyCalls, 1);
+  assert.equal(oldWindow.state.destroyCalls, 0);
+});
+
+test('overlay prewarm release dispose clears app-exit timer and revokes leases', () => {
+  const h = createPrewarmHarness();
+  const win = h.makeWindow();
+  const lease = h.release.createLease();
+  h.current = win;
+
+  assert.equal(h.release.attach(win, lease), true);
+  assert.equal(h.release.schedule(win, lease), true);
+  assert.equal(h.timers.size, 1);
+  h.release.dispose();
+  assert.equal(h.timers.size, 0);
+  assert.equal(h.release.schedule(win, lease), false);
+});
+
+test('overlay prewarm release leaves a later on-demand window unscheduled', () => {
+  const h = createPrewarmHarness();
+  const prewarmed = h.makeWindow();
+  const lease = h.release.createLease();
+  h.current = prewarmed;
+  assert.equal(h.release.attach(prewarmed, lease), true);
+  assert.equal(h.release.schedule(prewarmed, lease), true);
+  h.fireTimer();
+  assert.equal(prewarmed.state.destroyed, true);
+  assert.equal(h.current, null);
+  assert.equal(h.timers.size, 0);
+
+  const userWindow = h.makeWindow();
+  h.current = userWindow;
+  userWindow.emit('ready-to-show');
+  userWindow.webContents.emit('did-finish-load');
+  userWindow.emit('show');
+  assert.equal(h.timers.size, 0);
+  assert.equal(userWindow.state.destroyCalls, 0);
+
+  const nextPrewarm = h.makeWindow();
+  h.current = nextPrewarm;
+  const nextLease = h.release.createLease();
+  assert.equal(h.release.attach(nextPrewarm, nextLease), true);
+  assert.equal(h.release.schedule(nextPrewarm, nextLease), true);
+  assert.equal(h.timers.size, 1);
 });
 
 test('startup reveal completes on first paint for non-Windows and delayed Windows paths', () => {
