@@ -56,7 +56,8 @@
       "updater-ipc.js",
       "update-transport.js",
       "update-cleanup.js",
-      "updater-notify.js"
+      "updater-notify.js",
+      "displayGeometry.js"
     ],
     "extraResources": [
       {

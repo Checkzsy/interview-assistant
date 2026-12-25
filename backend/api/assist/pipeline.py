@@ -43,6 +43,7 @@ from api.assist.answer_worker import (
     process_question_parallel,
     prompt_server_screen_code,
 )
+from api.assist.pipeline_helpers import build_interviewer_runtime_snapshot
 from api.assist.asr_state import (
     AssistAsrStateMachine,
     PendingASRGroup,
@@ -291,23 +292,19 @@ def _snapshot_interviewer_runtime(
     drained: Optional[bool] = None,
     remaining_after_drain: Optional[int] = None,
 ) -> dict[str, Any]:
-    snapshot = {
-        "live": bool(live),
-        "raw_queue_drop_count": int(runtime.raw_queue_drop_count),
-        "loopback_discontinuity_count": int(runtime.loopback_discontinuity_count),
-        "segment_emitted": int(runtime.segment_emitted),
-        "segment_dropped": int(runtime.segment_dropped),
-        "segment_queue_depth": int(runtime.segment_queue.qsize()),
-        "segment_backlog": int(_interviewer_segment_backlog(runtime)),
-        "max_observed_segment_queue_depth": int(runtime.max_observed_segment_queue_depth),
-        "max_raw_chunk_samples": int(runtime.max_raw_chunk_samples),
-    }
-    if drained is not None:
-        snapshot["drained"] = bool(drained)
-        snapshot["drain_timed_out"] = not bool(drained)
-    if remaining_after_drain is not None:
-        snapshot["remaining_after_drain"] = int(remaining_after_drain)
-    return snapshot
+    return build_interviewer_runtime_snapshot(
+        live=live,
+        raw_queue_drop_count=runtime.raw_queue_drop_count,
+        loopback_discontinuity_count=runtime.loopback_discontinuity_count,
+        segment_emitted=runtime.segment_emitted,
+        segment_dropped=runtime.segment_dropped,
+        segment_queue_depth=runtime.segment_queue.qsize(),
+        segment_backlog=_interviewer_segment_backlog(runtime),
+        max_observed_segment_queue_depth=runtime.max_observed_segment_queue_depth,
+        max_raw_chunk_samples=runtime.max_raw_chunk_samples,
+        drained=drained,
+        remaining_after_drain=remaining_after_drain,
+    )
 
 
 def get_interviewer_runtime_snapshot() -> Optional[dict[str, Any]]:

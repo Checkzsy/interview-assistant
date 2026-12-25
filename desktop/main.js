@@ -63,6 +63,10 @@ const {
   registerDisplayRecovery,
 } = require('./screen-recovery');
 const {
+  isBoundsOnAnyDisplay: isBoundsOnAnyDisplayIn,
+  getDefaultOverlayBounds: getDefaultOverlayBoundsFor,
+} = require('./displayGeometry');
+const {
   loadTrayIconMode,
   saveTrayIconMode,
   createTrayIconImage,
@@ -225,12 +229,7 @@ function setMainWindowContentProtection(enabled) {
 
 // 窗口是否落在任一显示器上（留 40px 容差，允许部分出屏）。
 function isBoundsOnAnyDisplay(bounds) {
-  return screen.getAllDisplays().some(({ workArea: area }) => (
-    bounds.x + bounds.width > area.x + 40
-    && bounds.x < area.x + area.width - 40
-    && bounds.y + bounds.height > area.y + 40
-    && bounds.y < area.y + area.height - 40
-  ));
+  return isBoundsOnAnyDisplayIn(bounds, screen.getAllDisplays());
 }
 
 // 预热位置在屏外，任何「用户想看窗口」的路径都要保证它能回到屏内。
@@ -422,13 +421,7 @@ function getStoredOverlayPosition() {
 }
 
 function getDefaultOverlayBounds() {
-  const primary = screen.getPrimaryDisplay().workArea;
-  return {
-    x: primary.x + Math.max(16, Math.round((primary.width - OVERLAY_PRESET.width) / 2)),
-    y: primary.y + Math.max(16, Math.round((primary.height - OVERLAY_PRESET.height) * 0.18)),
-    width: OVERLAY_PRESET.width,
-    height: OVERLAY_PRESET.height,
-  };
+  return getDefaultOverlayBoundsFor(screen.getPrimaryDisplay().workArea, OVERLAY_PRESET);
 }
 
 function getFocusOverlayBounds() {

@@ -4,6 +4,7 @@ from pathlib import Path
 from types import SimpleNamespace
 import sys
 import threading
+from threading import Thread as _RealThread
 
 import pytest
 
@@ -430,6 +431,35 @@ def test_late_asr_constraint_tail_updates_deferred_pending_task(monkeypatch: pyt
     ]
 
 
+def test_immediate_submit_dispatches_without_timer(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(pipeline.time, "monotonic", lambda: 100.0)
+    task = ("immediate question", None, False, "manual_text", {"origin": "manual"})
+
+    assert pipeline.submit_answer_task(task)
+    assert len(_DeferredThread.started) == 1
+    assert _DeferredTimer.started == []
+
+
+def test_submit_answer_task_starts_daemon_timer_for_delayed_task(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(pipeline.time, "monotonic", lambda: 100.0)
+    task = (
+        "delayed question",
+        None,
+        False,
+        "manual_text",
+        {"origin": "manual", "dispatch_after_mono": 101.2},
+    )
+
+    assert pipeline.submit_answer_task(task)
+
+    assert _DeferredThread.started == []
+    assert len(_DeferredTimer.started) == 1
+    timer = _DeferredTimer.started[0]
+    assert timer.daemon is True
+    assert timer.interval == pytest.approx(1.2)
+    assert timer.target == pipeline._try_dispatch
+
+
 def test_stale_timer_dispatches_later_due_task_probe(monkeypatch: pytest.MonkeyPatch):
     now = [100.0]
     broadcasts: list[dict] = []
@@ -458,6 +488,15 @@ def test_stale_timer_dispatches_later_due_task_probe(monkeypatch: pytest.MonkeyP
     assert pipeline.submit_answer_task(second_task)
     assert pipeline._pending == [(second_task, 1, 1)]
     assert _DeferredThread.started == []
+    state_before = (
+        pipeline._answer_generation,
+        pipeline._task_session_version,
+        pipeline._next_submit_seq,
+        pipeline._next_commit_seq,
+        list(pipeline._in_flight_tasks.items()),
+        list(pipeline._commit_buffer.keys()),
+        set(pipeline._skipped_commit_seqs),
+    )
 
     now[0] = 103.0
     stale_timer.run()
@@ -465,6 +504,15 @@ def test_stale_timer_dispatches_later_due_task_probe(monkeypatch: pytest.MonkeyP
     assert _DeferredThread.started == []
     assert pipeline._pending == [(second_task, 1, 1)]
     assert broadcasts == []
+    assert (
+        pipeline._answer_generation,
+        pipeline._task_session_version,
+        pipeline._next_submit_seq,
+        pipeline._next_commit_seq,
+        list(pipeline._in_flight_tasks.items()),
+        list(pipeline._commit_buffer.keys()),
+        set(pipeline._skipped_commit_seqs),
+    ) == state_before
 
     second_timer = _DeferredTimer.started[1]
     second_timer.run()
@@ -500,6 +548,15 @@ def test_stale_timer_after_cancel_does_not_dispatch_later_due_task(monkeypatch: 
     assert pipeline.submit_answer_task(second_task)
     assert pipeline._pending == [(second_task, 1, 1)]
     assert _DeferredThread.started == []
+    state_before = (
+        pipeline._answer_generation,
+        pipeline._task_session_version,
+        pipeline._next_submit_seq,
+        pipeline._next_commit_seq,
+        list(pipeline._in_flight_tasks.items()),
+        list(pipeline._commit_buffer.keys()),
+        set(pipeline._skipped_commit_seqs),
+    )
 
     now[0] = 103.0
     stale_timer.run()
@@ -507,6 +564,15 @@ def test_stale_timer_after_cancel_does_not_dispatch_later_due_task(monkeypatch: 
     assert _DeferredThread.started == []
     assert pipeline._pending == [(second_task, 1, 1)]
     assert broadcasts == []
+    assert (
+        pipeline._answer_generation,
+        pipeline._task_session_version,
+        pipeline._next_submit_seq,
+        pipeline._next_commit_seq,
+        list(pipeline._in_flight_tasks.items()),
+        list(pipeline._commit_buffer.keys()),
+        set(pipeline._skipped_commit_seqs),
+    ) == state_before
 
 
 def test_shutdown_background_workers_characterizes_pending_delayed_timer(monkeypatch: pytest.MonkeyPatch):
@@ -532,6 +598,48 @@ def test_shutdown_background_workers_characterizes_pending_delayed_timer(monkeyp
     )
 
     assert pipeline.shutdown_background_workers() is None
+    assert stopped == [True]
+    assert pipeline._pending == [(task, 0, 0)]
+    assert _DeferredTimer.started == [answer_timer]
+    assert _DeferredThread.started == []
+    assert broadcasts == []
+
+
+def test_shutdown_with_pending_delayed_task_is_bounded_probe(monkeypatch: pytest.MonkeyPatch):
+    now = [100.0]
+    broadcasts: list[dict] = []
+    monkeypatch.setattr(pipeline, "broadcast", broadcasts.append)
+    monkeypatch.setattr(pipeline.time, "monotonic", lambda: now[0])
+
+    task = (
+        "delayed task",
+        None,
+        False,
+        "manual_text",
+        {"origin": "manual", "dispatch_after_mono": 101.0},
+    )
+    assert pipeline.submit_answer_task(task)
+    answer_timer = _DeferredTimer.started[0]
+    stopped: list[bool] = []
+    monkeypatch.setattr(
+        pipeline,
+        "_knowledge_worker",
+        SimpleNamespace(stop=lambda: stopped.append(True)),
+    )
+
+    result: list[object] = []
+    finished = threading.Event()
+
+    def run_shutdown() -> None:
+        result.append(pipeline.shutdown_background_workers())
+        finished.set()
+
+    worker = _RealThread(target=run_shutdown, daemon=True)
+    worker.start()
+    assert finished.wait(timeout=1.0)
+    worker.join(timeout=1.0)
+    assert not worker.is_alive()
+    assert result == [None]
     assert stopped == [True]
     assert pipeline._pending == [(task, 0, 0)]
     assert _DeferredTimer.started == [answer_timer]
