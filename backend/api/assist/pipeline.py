@@ -94,6 +94,8 @@ _gen_lock = threading.Lock()
 
 _pending: list[tuple[TaskPayload, int, int]] = []
 _dispatch_lock = threading.Lock()
+_dispatch_timer: Optional[threading.Timer] = None
+_answer_worker_threads: dict[int, threading.Thread] = {}
 _asr_state_lock = threading.RLock()
 _in_flight_tasks: dict[int, tuple[int, TaskPayload]] = {}
 _task_session_version = 0
@@ -596,6 +598,7 @@ def _reset_answer_state():
     global _pending, _in_flight_tasks, _commit_buffer, _skipped_commit_seqs, _next_commit_seq, _task_session_version, _latest_asr_turn_id, _recent_asr_turn_monos
     with _asr_state_lock:
         with _dispatch_lock:
+            _cancel_dispatch_timer_locked()
             _pending.clear()
             _in_flight_tasks.clear()
             _latest_asr_turn_id = 0
@@ -631,10 +634,26 @@ def init_background_workers():
 
 
 def shutdown_background_workers():
-    global _knowledge_worker
-    if _knowledge_worker is None:
-        return
-    _knowledge_worker.stop()
+    global _knowledge_worker, _answer_worker_threads
+    cancel_answer_work(reset_session_data=False)
+    with _dispatch_lock:
+        threads = list(_answer_worker_threads.values())
+    deadline = time.monotonic() + 1.0
+    for thread in threads:
+        if not thread.is_alive():
+            continue
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            break
+        thread.join(timeout=remaining)
+    with _dispatch_lock:
+        _answer_worker_threads = {
+            seq: thread
+            for seq, thread in _answer_worker_threads.items()
+            if thread.is_alive()
+        }
+    if _knowledge_worker is not None:
+        _knowledge_worker.stop()
 
 
 def _submit_knowledge_record(
@@ -764,12 +783,7 @@ def submit_answer_task(task: TaskPayload) -> bool:
         _next_submit_seq += 1
         tv = _task_session_version
         _pending.append((task, seq, tv))
-        delay = max(0.0, float(task_meta(task).get("dispatch_after_mono", 0.0) or 0.0) - time.monotonic())
     _try_dispatch(tv)
-    if delay > 0:
-        timer = threading.Timer(delay, _try_dispatch, args=(tv,))
-        timer.daemon = True
-        timer.start()
     return True
 
 
@@ -868,6 +882,51 @@ def _append_transcription_fragment(cfg, session, pub: str, now_mono: float, forc
 # Dispatch / worker
 # ---------------------------------------------------------------------------
 
+def _cancel_dispatch_timer_locked():
+    global _dispatch_timer
+    timer = _dispatch_timer
+    _dispatch_timer = None
+    if timer is not None:
+        timer.cancel()
+
+
+def _on_dispatch_timer(expected_session_version: Optional[int], timer_ref: list):
+    global _dispatch_timer
+    with _dispatch_lock:
+        if timer_ref[0] is not _dispatch_timer:
+            return
+        _dispatch_timer = None
+        if expected_session_version is not None and expected_session_version != _task_session_version:
+            return
+    _try_dispatch(expected_session_version)
+
+
+def _schedule_next_dispatch_timer_locked(
+    expected_session_version: Optional[int],
+    now_mono: Optional[float] = None,
+):
+    global _dispatch_timer
+    _cancel_dispatch_timer_locked()
+    now = time.monotonic() if now_mono is None else now_mono
+    earliest: Optional[float] = None
+    for task, _seq, _tv in _pending:
+        due = float(task_meta(task).get("dispatch_after_mono", 0.0) or 0.0)
+        if due > now and (earliest is None or due < earliest):
+            earliest = due
+    if earliest is None:
+        return
+    timer_ref: list = [None]
+    timer = threading.Timer(
+        max(0.0, earliest - now),
+        _on_dispatch_timer,
+        args=(expected_session_version, timer_ref),
+    )
+    timer.daemon = True
+    timer_ref[0] = timer
+    _dispatch_timer = timer
+    timer.start()
+
+
 def _try_dispatch(expected_session_version: Optional[int] = None):
     while True:
         # Keep model selection and the model object passed to the worker tied
@@ -892,6 +951,7 @@ def _try_dispatch(expected_session_version: Optional[int] = None):
         with _dispatch_lock:
             if expected_session_version is not None and expected_session_version != _task_session_version:
                 return
+            claim_now = time.monotonic()
             step = claim_next_dispatch(
                 _pending,
                 _in_flight_tasks,
@@ -899,7 +959,7 @@ def _try_dispatch(expected_session_version: Optional[int] = None):
                 scheduler_max_parallel_slots(cfg, get_model_health),
                 _pick_from_snapshot,
                 interrupt_stale_asr=_should_interrupt_stale_asr(cfg),
-                now_mono=time.monotonic(),
+                now_mono=claim_now,
             )
             model_cfg_snapshot = None
             config_snapshot = None
@@ -919,19 +979,37 @@ def _try_dispatch(expected_session_version: Optional[int] = None):
             _mark_seq_skipped(step.skipped_seq)
             continue
         if step.claim is None:
+            with _dispatch_lock:
+                if expected_session_version is not None and expected_session_version != _task_session_version:
+                    return
+                _schedule_next_dispatch_timer_locked(expected_session_version, claim_now)
             return
-        threading.Thread(
-            target=_run_answer_worker,
-            args=(
-                step.claim.task,
-                step.claim.seq,
-                step.claim.model_idx,
-                step.claim.session_version,
-                model_cfg_snapshot,
-                config_snapshot,
-            ),
-            daemon=True,
-        ).start()
+        with _dispatch_lock:
+            if step.claim.session_version != _task_session_version:
+                continue
+            try:
+                worker_thread = threading.Thread(
+                    target=_run_answer_worker,
+                    args=(
+                        step.claim.task,
+                        step.claim.seq,
+                        step.claim.model_idx,
+                        step.claim.session_version,
+                        model_cfg_snapshot,
+                        config_snapshot,
+                    ),
+                    daemon=True,
+                )
+                _answer_worker_threads[step.claim.seq] = worker_thread
+                worker_thread.start()
+            except Exception:
+                _answer_worker_threads.pop(step.claim.seq, None)
+                _in_flight_tasks.pop(step.claim.seq, None)
+                _pending.append(
+                    (step.claim.task, step.claim.seq, step.claim.session_version)
+                )
+                _pending.sort(key=lambda item: item[1])
+                raise
 
 
 def _run_answer_worker(
@@ -954,7 +1032,8 @@ def _run_answer_worker(
     finally:
         with _dispatch_lock:
             _in_flight_tasks.pop(seq, None)
-        _try_dispatch()
+            _answer_worker_threads.pop(seq, None)
+        _try_dispatch(sess_v)
 
 
 def _flush_commit(seq: int, apply_fn: Callable[[], None]):
