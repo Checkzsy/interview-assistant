@@ -41,8 +41,8 @@ class _DeferredThread:
 class _DeferredTimer(_DeferredThread):
     started: list["_DeferredTimer"] = []
 
-    def __init__(self, interval, function, args=None, kwargs=None):
-        super().__init__(function, args=tuple(args or ()), kwargs=kwargs or {}, daemon=True)
+    def __init__(self, interval, function, args=None, kwargs=None, daemon=None):
+        super().__init__(function, args=tuple(args or ()), kwargs=kwargs or {}, daemon=daemon)
         self.interval = interval
 
 
@@ -428,6 +428,115 @@ def test_late_asr_constraint_tail_updates_deferred_pending_task(monkeypatch: pyt
         "rules 和 skills 的区别是什么",
         "不要结合项目",
     ]
+
+
+def test_stale_timer_dispatches_later_due_task_probe(monkeypatch: pytest.MonkeyPatch):
+    now = [100.0]
+    broadcasts: list[dict] = []
+    monkeypatch.setattr(pipeline, "broadcast", broadcasts.append)
+    monkeypatch.setattr(pipeline.time, "monotonic", lambda: now[0])
+
+    first_task = (
+        "first delayed task",
+        None,
+        False,
+        "manual_text",
+        {"origin": "manual", "dispatch_after_mono": 101.0},
+    )
+    assert pipeline.submit_answer_task(first_task)
+    stale_timer = _DeferredTimer.started[0]
+
+    pipeline._reset_answer_state()
+
+    second_task = (
+        "second delayed task",
+        None,
+        False,
+        "manual_text",
+        {"origin": "manual", "dispatch_after_mono": 102.0},
+    )
+    assert pipeline.submit_answer_task(second_task)
+    assert pipeline._pending == [(second_task, 1, 1)]
+    assert _DeferredThread.started == []
+
+    now[0] = 103.0
+    stale_timer.run()
+
+    assert _DeferredThread.started == []
+    assert pipeline._pending == [(second_task, 1, 1)]
+    assert broadcasts == []
+
+    second_timer = _DeferredTimer.started[1]
+    second_timer.run()
+
+    assert len(_DeferredThread.started) == 1
+
+
+def test_stale_timer_after_cancel_does_not_dispatch_later_due_task(monkeypatch: pytest.MonkeyPatch):
+    now = [100.0]
+    broadcasts: list[dict] = []
+    monkeypatch.setattr(pipeline, "broadcast", broadcasts.append)
+    monkeypatch.setattr(pipeline.time, "monotonic", lambda: now[0])
+
+    first_task = (
+        "first delayed task",
+        None,
+        False,
+        "manual_text",
+        {"origin": "manual", "dispatch_after_mono": 101.0},
+    )
+    assert pipeline.submit_answer_task(first_task)
+    stale_timer = _DeferredTimer.started[0]
+
+    pipeline.cancel_answer_work(reset_session_data=False)
+
+    second_task = (
+        "second delayed task",
+        None,
+        False,
+        "manual_text",
+        {"origin": "manual", "dispatch_after_mono": 102.0},
+    )
+    assert pipeline.submit_answer_task(second_task)
+    assert pipeline._pending == [(second_task, 1, 1)]
+    assert _DeferredThread.started == []
+
+    now[0] = 103.0
+    stale_timer.run()
+
+    assert _DeferredThread.started == []
+    assert pipeline._pending == [(second_task, 1, 1)]
+    assert broadcasts == []
+
+
+def test_shutdown_background_workers_characterizes_pending_delayed_timer(monkeypatch: pytest.MonkeyPatch):
+    now = [100.0]
+    broadcasts: list[dict] = []
+    monkeypatch.setattr(pipeline, "broadcast", broadcasts.append)
+    monkeypatch.setattr(pipeline.time, "monotonic", lambda: now[0])
+
+    task = (
+        "delayed task",
+        None,
+        False,
+        "manual_text",
+        {"origin": "manual", "dispatch_after_mono": 101.0},
+    )
+    assert pipeline.submit_answer_task(task)
+    answer_timer = _DeferredTimer.started[0]
+    stopped: list[bool] = []
+    monkeypatch.setattr(
+        pipeline,
+        "_knowledge_worker",
+        SimpleNamespace(stop=lambda: stopped.append(True)),
+    )
+
+    assert pipeline.shutdown_background_workers() is None
+    assert stopped == [True]
+    assert pipeline._pending == [(task, 0, 0)]
+    assert _DeferredTimer.started == [answer_timer]
+    assert _DeferredThread.started == []
+    assert broadcasts == []
 
 
 def test_main_prepare_error_is_not_overwritten_by_loading_status(monkeypatch: pytest.MonkeyPatch):

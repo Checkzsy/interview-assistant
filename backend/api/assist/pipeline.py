@@ -768,9 +768,9 @@ def submit_answer_task(task: TaskPayload) -> bool:
         tv = _task_session_version
         _pending.append((task, seq, tv))
         delay = max(0.0, float(task_meta(task).get("dispatch_after_mono", 0.0) or 0.0) - time.monotonic())
-    _try_dispatch()
+    _try_dispatch(tv)
     if delay > 0:
-        timer = threading.Timer(delay, _try_dispatch)
+        timer = threading.Timer(delay, _try_dispatch, args=(tv,))
         timer.daemon = True
         timer.start()
     return True
@@ -871,7 +871,7 @@ def _append_transcription_fragment(cfg, session, pub: str, now_mono: float, forc
 # Dispatch / worker
 # ---------------------------------------------------------------------------
 
-def _try_dispatch():
+def _try_dispatch(expected_session_version: Optional[int] = None):
     while True:
         # Keep model selection and the model object passed to the worker tied
         # to one immutable configuration snapshot. Settings updates replace
@@ -893,6 +893,8 @@ def _try_dispatch():
             )
 
         with _dispatch_lock:
+            if expected_session_version is not None and expected_session_version != _task_session_version:
+                return
             step = claim_next_dispatch(
                 _pending,
                 _in_flight_tasks,
