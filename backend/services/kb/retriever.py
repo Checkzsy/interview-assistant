@@ -13,7 +13,7 @@ from typing import Optional
 from core.config import get_config
 from core.logger import get_logger
 
-from ._tokenize import _is_cjk, cjk_bigram_query_tokens
+from ._tokenize import _is_cjk, _normalize_nfkc, cjk_bigram_query_tokens
 from .indexer import _get_store
 from .types import KBHit
 
@@ -111,15 +111,17 @@ def _rrf_fuse(lists: list[list[KBHit]], k: int, constant: int = 60) -> list[KBHi
     for hits in lists:
         for rank, hit in enumerate(hits):
             key = (hit.path, hit.section_path, hit.text)
-            by_key[key] = hit
+            # lists[0] 是词法通道：重叠候选中保留先出现的 KBHit，避免语义分数覆盖 BM25 分数。
+            by_key.setdefault(key, hit)
             scores[key] = scores.get(key, 0.0) + 1.0 / (constant + rank + 1)
-    ordered = sorted(by_key.items(), key=lambda item: scores[item[0]], reverse=True)
+    # 同分时按候选键排序，避免依赖输入列表/数据库扫描顺序。
+    ordered = sorted(by_key.items(), key=lambda item: (-scores[item[0]], item[0]))
     return [by_key[key] for key, _ in ordered[:k]]
 
 
 def _normalize_query(query: str) -> str:
     """清理 ASR 噪声，截断超长查询。"""
-    q = (query or "").strip()
+    q = _normalize_nfkc(query or "").strip()
     if not q:
         return ""
     for w in _CJK_NOISE_WORDS:
@@ -201,6 +203,7 @@ def retrieve(
     *,
     mode: str = "manual_text",
     force: bool = False,
+    min_score: Optional[float] = None,
 ) -> list[KBHit]:
     """同步 FTS5 检索；deadline 到期立刻中断返回空。
 
@@ -208,9 +211,14 @@ def retrieve(
     专给手动测试面板 (`/api/kb/search`) 用 —— 用户既然在 Drawer 里点了搜索,
     就不该被「主流程总开关」拦住。pipeline 默认 ``force=False``,行为不变。
 
-    ``kb_min_score`` 是绝对分数阈值，默认 0 表示不过滤；语料变化后需要重新标定。
+    ``kb_min_score`` 是配置级绝对分数阈值，请求级 ``min_score`` 只能收紧不能放宽：
+    有效阈值为两者最大值，并在词法/语义各自通道进入 RRF 融合与最终 top-k 前过滤。
+    阈值为 0 表示不额外过滤；语料变化后需要重新标定。
     """
     cfg = get_config()
+    config_min_score = max(0.0, float(getattr(cfg, "kb_min_score", 0.0) or 0.0))
+    request_min_score = max(0.0, float(min_score)) if min_score is not None else 0.0
+    effective_min_score = max(config_min_score, request_min_score)
     if not force:
         if not getattr(cfg, "kb_enabled", False):
             return []
@@ -258,7 +266,8 @@ def retrieve(
     t = threading.Thread(target=_runner, name="kb-fts", daemon=True)
     t.start()
     t0 = time.monotonic()
-    if not done.wait(max(0.0, deadline_ms / 1000.0)):
+    timed_out = not done.wait(max(0.0, deadline_ms / 1000.0))
+    if timed_out:
         abandoned.set()
         for conn in list(conns):
             try:
@@ -277,16 +286,14 @@ def retrieve(
         _log.warning("kb retrieve error q=%r: %s", q, error.get("e"))
 
     hits: list[KBHit] = []
-    timed_out = not hit_rows and elapsed_ms >= deadline_ms
-    min_score = float(getattr(cfg, "kb_min_score", 0.0))
 
-    if hit_rows:
+    if not timed_out and hit_rows:
         focus = _focus_terms(q)
         for r in hit_rows:
             raw_score = float(r.get("score") or 0.0)
             # SQLite FTS5 bm25() 返回非正数，越负越相关；翻正后越大越相关。
             pos = -raw_score if raw_score < 0 else raw_score
-            if min_score > 0 and pos < min_score:
+            if effective_min_score > 0 and pos < effective_min_score:
                 continue
             hits.append(
                 KBHit(
@@ -312,8 +319,10 @@ def retrieve(
                 int(getattr(cfg, "kb_semantic_top_k", 4) or 4),
                 semantic_deadline_ms,
             )
-            if min_score > 0:
-                semantic_hits = [h for h in semantic_hits if h.score >= min_score]
+            if effective_min_score > 0:
+                semantic_hits = [
+                    h for h in semantic_hits if h.score >= effective_min_score
+                ]
             if semantic_hits:
                 hits = _rrf_fuse([hits, semantic_hits], len(hits) + len(semantic_hits))
         except Exception as exc:  # pragma: no cover - defensive degradation

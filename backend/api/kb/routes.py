@@ -52,7 +52,8 @@ class SearchReq(BaseModel):
         ge=0.0,
         description=(
             "绝对分数阈值（词法通道为 BM25 翻正后的分数，语义通道为余弦相似度）；"
-            ">0 时两路各自过滤，0 表示不过滤"
+            "最终阈值取 max(kb_min_score, 请求值)，两路在 RRF 融合与 top-k 前过滤；"
+            "0 表示不额外提高配置阈值"
         ),
     )
     deadline_ms: Optional[int] = Field(default=None, ge=10, le=5000)
@@ -111,10 +112,9 @@ async def kb_search(req: SearchReq) -> dict:
             deadline,
             mode="manual_text",
             force=True,
+            min_score=req.min_score,
         )
     )
-    if req.min_score > 0:
-        hits = [h for h in hits if h.score >= req.min_score]
     excerpt_chars = int(getattr(cfg, "kb_prompt_excerpt_chars", 300) or 300)
     return {
         "hits": [

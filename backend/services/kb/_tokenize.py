@@ -13,6 +13,13 @@ from __future__ import annotations
 import unicodedata
 
 
+def _normalize_nfkc(text: str) -> str:
+    """共享 NFKC 归一化: 写入、查询与噪声清理必须使用同一种字符形式。"""
+    if not text:
+        return ""
+    return unicodedata.normalize("NFKC", text)
+
+
 def _is_cjk(ch: str) -> bool:
     if not ch:
         return False
@@ -30,7 +37,7 @@ def cjk_bigram_text(text: str) -> str:
     """NFKC 归一化后把连续 CJK 片段拆成 2-gram 并用空格分隔; 非 CJK 字符保留。"""
     if not text:
         return ""
-    text = unicodedata.normalize("NFKC", text)
+    text = _normalize_nfkc(text)
     out: list[str] = []
     cjk_run: list[str] = []
 
@@ -59,7 +66,7 @@ def cjk_bigram_query_tokens(text: str) -> list[str]:
     """把查询串拆成 FTS5 可用的 token 列表: 非 CJK 段按空白切; CJK 段转成 bigrams。"""
     if not text:
         return []
-    text = unicodedata.normalize("NFKC", text)
+    text = _normalize_nfkc(text)
     tokens: list[str] = []
     buf_non: list[str] = []
     buf_cjk: list[str] = []

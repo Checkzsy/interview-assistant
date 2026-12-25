@@ -377,7 +377,14 @@ class KBStore:
                     "origin": r["origin"] or "text",
                 }
             )
-        scored.sort(key=lambda item: item["score"], reverse=True)
+        scored.sort(
+            key=lambda item: (
+                -float(item["score"]),
+                str(item.get("path") or ""),
+                str(item.get("section_path") or ""),
+                int(item.get("id") or 0),
+            )
+        )
         return scored[:limit]
 
     def fts_search(

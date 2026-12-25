@@ -75,6 +75,80 @@ def test_search_empty_query_returns_no_hits(app_client):
     assert r.json()["hits"] == []
 
 
+def test_search_diagnostics_distinguish_empty_timeout_and_error(app_client, monkeypatch):
+    from services.kb import store as store_mod
+
+    r = app_client.post(
+        "/api/kb/search", json={"query": "zzzznotfound", "k": 3, "deadline_ms": 500}
+    )
+    assert r.status_code == 200
+    assert r.json()["hits"] == []
+    item = app_client.get("/api/kb/hits/recent").json()["items"][0]
+    assert item["timed_out"] is False
+    assert item["error"] is None
+
+    def slow(self, *args, **kwargs):
+        import time
+
+        time.sleep(0.15)
+        return []
+
+    monkeypatch.setattr(store_mod.KBStore, "fts_search", slow)
+    r = app_client.post(
+        "/api/kb/search", json={"query": "Redis", "k": 3, "deadline_ms": 10}
+    )
+    assert r.status_code == 200
+    assert r.json()["hits"] == []
+    item = app_client.get("/api/kb/hits/recent").json()["items"][0]
+    assert item["timed_out"] is True
+    assert item["error"] is None
+
+    def boom(self, *args, **kwargs):
+        raise RuntimeError("fts exploded")
+
+    monkeypatch.setattr(store_mod.KBStore, "fts_search", boom)
+    r = app_client.post("/api/kb/search", json={"query": "Redis", "k": 3})
+    assert r.status_code == 200
+    assert r.json()["hits"] == []
+    item = app_client.get("/api/kb/hits/recent").json()["items"][0]
+    assert item["timed_out"] is False
+    assert "fts exploded" in item["error"]
+
+
+def test_search_forwards_min_score_to_retriever(app_client, monkeypatch):
+    from api.kb import routes as kb_routes
+
+    captured = {}
+    real_retrieve = kb_routes.retriever.retrieve
+
+    def spy(query, k=4, deadline_ms=150, **kwargs):
+        captured.update(kwargs)
+        return real_retrieve(query, k, deadline_ms, **kwargs)
+
+    monkeypatch.setattr(kb_routes.retriever, "retrieve", spy)
+    r = app_client.post("/api/kb/search", json={"query": "RDB", "k": 3})
+    assert r.status_code == 200
+    assert captured["min_score"] == 0.0
+    r = app_client.post(
+        "/api/kb/search", json={"query": "RDB", "k": 3, "min_score": 0.8}
+    )
+    assert r.status_code == 200
+    assert captured["min_score"] == 0.8
+
+
+def test_search_lane_saturation_returns_429(app_client, monkeypatch):
+    from api.kb import routes as kb_routes
+    from core.resource_lanes import ResourceLaneBusyError
+
+    async def busy(*args, **kwargs):
+        raise ResourceLaneBusyError("kb lane full")
+
+    monkeypatch.setattr(kb_routes, "run_low_priority", busy)
+    r = app_client.post("/api/kb/search", json={"query": "RDB", "k": 3})
+    assert r.status_code == 429
+    assert "繁忙" in r.json()["detail"]
+
+
 def test_hits_recent_after_search(app_client):
     app_client.post("/api/kb/search", json={"query": "RDB"})
     r = app_client.get("/api/kb/hits/recent")

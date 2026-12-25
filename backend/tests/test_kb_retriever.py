@@ -134,6 +134,9 @@ def test_deadline_enforced(setup_retriever, monkeypatch):
         ("嗯 em uh um Redis", "Redis"),
         ("UM memory", "memory"),
         ("em_value um2", "em_value um2"),
+        ("ｅｍ memory", "memory"),
+        ("ｅｍ　memory 快照", "memory 快照"),
+        ("em２", "em2"),
     ],
 )
 def test_normalize_query_preserves_english_words(query, expected):
@@ -448,6 +451,136 @@ def test_rrf_keeps_distinct_chunks_in_same_section():
     second = KBHit(path="a.md", section_path="s", text="第二块", score=0.8)
     fused = retriever_mod._rrf_fuse([[first], [second]], k=2)
     assert {hit.text for hit in fused} == {"第一块", "第二块"}
+
+
+def test_min_score_precedence_filters_before_lexical_topk(retriever_store, monkeypatch):
+    from core.config import get_config
+
+    retriever, store = retriever_store
+    cfg = get_config()
+    rows = [
+        {
+            "path": "low.md",
+            "section_path": "",
+            "text": "Redis",
+            "score": -0.4,
+            "page": None,
+            "origin": "text",
+        },
+        {
+            "path": "high.md",
+            "section_path": "",
+            "text": "Redis",
+            "score": -0.8,
+            "page": None,
+            "origin": "text",
+        },
+    ]
+    monkeypatch.setattr(store, "fts_search", lambda query, limit, **kwargs: rows)
+
+    monkeypatch.setattr(cfg, "kb_min_score", 0.0)
+    assert retriever.retrieve("Redis", k=1, deadline_ms=500)[0].path == "low.md"
+
+    monkeypatch.setattr(cfg, "kb_min_score", 0.5)
+    hits = retriever.retrieve("Redis", k=1, deadline_ms=500)
+    assert [(hit.path, hit.score) for hit in hits] == [("high.md", 0.8)]
+
+    # 请求阈值不能放宽配置地板：max(0.5, 0.1) 仍为 0.5。
+    hits = retriever.retrieve("Redis", k=1, deadline_ms=500, min_score=0.1)
+    assert [hit.path for hit in hits] == ["high.md"]
+
+    # 请求阈值提高配置地板；等于阈值保留，略高则过滤。
+    hits = retriever.retrieve("Redis", k=1, deadline_ms=500, min_score=0.8)
+    assert [hit.path for hit in hits] == ["high.md"]
+    assert retriever.retrieve("Redis", k=1, deadline_ms=500, min_score=0.81) == []
+
+
+def test_request_min_score_filters_channels_before_fusion(retriever_store, monkeypatch):
+    from core.config import get_config
+    from services.kb.types import KBHit
+
+    retriever, store = retriever_store
+    cfg = get_config()
+    monkeypatch.setattr(cfg, "kb_semantic_enabled", True)
+    rows = [
+        {
+            "path": "z-lex.md",
+            "section_path": "",
+            "text": "Redis",
+            "score": -0.6,
+            "page": None,
+            "origin": "text",
+        }
+    ]
+    monkeypatch.setattr(store, "fts_search", lambda query, limit, **kwargs: rows)
+    monkeypatch.setattr(
+        retriever,
+        "_semantic_search",
+        lambda query, k: [KBHit(path="a-sem.md", section_path="", text="Redis", score=0.2)],
+    )
+
+    hits = retriever.retrieve("Redis", k=1, deadline_ms=500, min_score=0.5)
+    assert [(hit.path, hit.score) for hit in hits] == [("z-lex.md", 0.6)]
+
+
+def test_rrf_overlap_preserves_lexical_score():
+    from services.kb import retriever as retriever_mod
+    from services.kb.types import KBHit
+
+    lexical = KBHit(path="b.md", section_path="s", text="Redis", score=2.0)
+    semantic = [
+        KBHit(path="a.md", section_path="s", text="RDB", score=0.2),
+        KBHit(path="b.md", section_path="s", text="Redis", score=0.1),
+    ]
+    fused = retriever_mod._rrf_fuse([[lexical], semantic], k=2)
+    by_path = {hit.path: hit for hit in fused}
+    assert by_path["b.md"].score == 2.0
+    assert by_path["a.md"].score == 0.2
+
+
+def test_rrf_equal_scores_have_deterministic_order():
+    from services.kb import retriever as retriever_mod
+    from services.kb.types import KBHit
+
+    a = KBHit(path="a.md", section_path="s", text="1", score=1.0)
+    b = KBHit(path="b.md", section_path="s", text="2", score=1.0)
+    assert [hit.path for hit in retriever_mod._rrf_fuse([[a], [b]], k=2)] == ["a.md", "b.md"]
+    assert [hit.path for hit in retriever_mod._rrf_fuse([[b], [a]], k=2)] == ["a.md", "b.md"]
+
+
+def test_recent_hits_distinguish_empty_timeout_and_error(setup_retriever, monkeypatch):
+    from services.kb import recent_hits, store as store_mod
+
+    reset = recent_hits.reset_global_recent_hits
+
+    reset()
+    assert setup_retriever.retrieve("zzzznotfound", k=3, deadline_ms=500) == []
+    item = recent_hits.global_recent_hits().list(limit=1)[0]
+    assert item["timed_out"] is False
+    assert item["error"] is None
+
+    reset()
+
+    def slow(self, *args, **kwargs):
+        time.sleep(0.15)
+        return []
+
+    monkeypatch.setattr(store_mod.KBStore, "fts_search", slow)
+    assert setup_retriever.retrieve("Redis", k=3, deadline_ms=20) == []
+    item = recent_hits.global_recent_hits().list(limit=1)[0]
+    assert item["timed_out"] is True
+    assert item["error"] is None
+
+    reset()
+
+    def boom(self, *args, **kwargs):
+        raise RuntimeError("fts exploded")
+
+    monkeypatch.setattr(store_mod.KBStore, "fts_search", boom)
+    assert setup_retriever.retrieve("Redis", k=3, deadline_ms=500) == []
+    item = recent_hits.global_recent_hits().list(limit=1)[0]
+    assert item["timed_out"] is False
+    assert "fts exploded" in item["error"]
 
 
 def test_semantic_slots_skip_when_busy(monkeypatch):

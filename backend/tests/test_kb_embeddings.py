@@ -117,6 +117,23 @@ def test_semantic_search_by_vector_skips_nonfinite_values(tmp_path, monkeypatch)
     store.save_embeddings({cid: [float("nan"), 1.0]})
 
     assert store.semantic_search_by_vector([1.0, 0.0], limit=2) == []
+
+
+def test_semantic_search_equal_scores_have_deterministic_order(tmp_path, monkeypatch):
+    store = _make_store(tmp_path, monkeypatch)
+    from services.kb.types import Chunk
+
+    embeddings = {}
+    for path in ("z.md", "a.md"):
+        doc_id = store.upsert_doc(path, mtime=1, size=4, loader="test", title=None)
+        store.replace_chunks(doc_id, [Chunk(section_path=path, text="same", ord=0)])
+        chunk_id = store.get_chunk_rows(doc_id)[0]["id"]
+        embeddings[chunk_id] = [1.0, 0.0]
+    store.save_embeddings(embeddings)
+
+    hits = store.semantic_search_by_vector([1.0, 0.0], limit=2)
+
+    assert [hit["path"] for hit in hits] == ["a.md", "z.md"]
     assert store.semantic_search_by_vector([float("inf"), 0.0], limit=2) == []
 
 
