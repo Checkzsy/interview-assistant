@@ -661,6 +661,10 @@ def _process_question_parallel(
 ):
     question_text, image, manual_input, source, meta = task
     question_text = str(question_text or "")
+    if deps.start_abort_check is not None and deps.start_abort_check():
+        deps.logger.info("ANSWER_CANCEL_BEFORE_START id=%s", qa_id)
+        deps.mark_seq_skipped(seq)
+        return
     try:
         screen_prompt_cap = max(1, int(getattr(get_config(), "screen_perception_max_text_chars", 4000)))
     except Exception:
@@ -717,13 +721,6 @@ def _process_question_parallel(
         return
     if model_cfg is None:
         model_cfg = cfg.models[model_idx]
-    if deps.start_abort_check is not None and deps.start_abort_check():
-        # 这里保持静默：任务还没 start，前端从未收到过 answer_start / 卡片，
-        # 发 answer_cancelled 只会给一个前端不认识的 id 制造噪声。
-        # 卡住不恢复的场景由前端 handleCancelAsk 的超时兜底处理。
-        deps.logger.info("ANSWER_CANCEL_BEFORE_START id=%s", qa_id)
-        deps.mark_seq_skipped(seq)
-        return
 
     refine_action = str(meta.get("refine_action") or "")
     if refine_action:
