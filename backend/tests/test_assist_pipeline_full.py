@@ -98,7 +98,8 @@ def reset_pipeline_state(monkeypatch: pytest.MonkeyPatch):
     pipeline._commit_buffer.clear()
     pipeline._skipped_commit_seqs.clear()
     pipeline._next_commit_seq = 0
-    pipeline._commit_failures.clear()
+    with pipeline._commit_lock:
+        pipeline._commit_failures.clear()
     pipeline._next_submit_seq = 0
     pipeline._task_session_version = 0
     monkeypatch.setattr(pipeline, "_recording_group", None)
@@ -181,7 +182,74 @@ def test_commit_queue_isolates_callback_error_records_it_and_drains_later():
     assert pipeline._next_commit_seq == 2
     assert pipeline._commit_buffer == {}
     assert not pipeline._commit_lock.locked()
-    assert [(seq, str(exc)) for seq, exc in pipeline._commit_failures] == [(0, "commit boom")]
+    assert [(failure.seq, failure.message) for failure in pipeline._commit_failure_snapshot()] == [(0, "commit boom")]
+    assert not isinstance(pipeline._commit_failure_snapshot()[0], BaseException)
+
+
+def test_commit_failure_snapshot_is_lock_protected_and_reset_clears_failures():
+    pipeline._flush_commit(0, lambda: (_ for _ in ()).throw(RuntimeError("before reset")))
+    pipeline._reset_answer_state()
+    assert pipeline._commit_failure_snapshot() == ()
+
+    pipeline._flush_commit(0, lambda: (_ for _ in ()).throw(ValueError("after reset")))
+    snapshot = pipeline._commit_failure_snapshot()
+    assert len(snapshot) == 1
+    assert snapshot[0].seq == 0
+    assert snapshot[0].error_type == "ValueError"
+    assert snapshot[0].message == "after reset"
+
+
+def test_commit_failure_callback_does_not_deadlock_when_commit_lock_is_held():
+    pipeline._flush_commit(0, lambda: (_ for _ in ()).throw(RuntimeError("held lock")))
+    assert pipeline._commit_failure_snapshot()[0].seq == 0
+
+
+def test_commit_failure_record_and_reset_linearize_across_threads(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    reset_waiting_on_commit_lock = threading.Event()
+    reset_finished = threading.Event()
+    original_merge_reset = pipeline._reset_asr_merge_buffer_locked
+
+    def notify_before_commit_lock():
+        original_merge_reset()
+        reset_waiting_on_commit_lock.set()
+
+    monkeypatch.setattr(
+        pipeline, "_reset_asr_merge_buffer_locked", notify_before_commit_lock
+    )
+
+    def run_reset():
+        pipeline._reset_answer_state()
+        reset_finished.set()
+
+    reset_thread = _RealThread(target=run_reset, daemon=True)
+    with pipeline._commit_lock:
+        reset_thread.start()
+        assert reset_waiting_on_commit_lock.wait(timeout=2)
+        pipeline._record_commit_failure(7, RuntimeError("before reset"))
+        assert not reset_finished.is_set()
+
+    reset_thread.join(timeout=2)
+    assert not reset_thread.is_alive()
+    assert reset_finished.is_set()
+    assert pipeline._commit_failure_snapshot() == ()
+
+    writer_finished = threading.Event()
+
+    def fail_after_reset():
+        pipeline._flush_commit(0, lambda: (_ for _ in ()).throw(ValueError("after reset")))
+        writer_finished.set()
+
+    writer_thread = _RealThread(target=fail_after_reset, daemon=True)
+    writer_thread.start()
+    writer_thread.join(timeout=2)
+    assert not writer_thread.is_alive()
+    assert writer_finished.is_set()
+    snapshot = pipeline._commit_failure_snapshot()
+    assert [(item.seq, item.error_type, item.message) for item in snapshot] == [
+        (0, "ValueError", "after reset")
+    ]
 
 
 def test_dispatched_worker_keeps_selected_model_when_settings_reorder_models(

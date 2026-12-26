@@ -24,7 +24,11 @@ import {
 import { api } from '@/lib/api'
 import { useInterviewStore } from '@/stores/configStore'
 import { useUiPrefsStore } from '@/stores/uiPrefsStore'
-import ApplicationsTable from './job-tracker/ApplicationsTable'
+import ApplicationsTable, {
+  getSuggestionGroups,
+  STANDARD_CITY_OPTIONS,
+  STANDARD_POSITION_OPTIONS,
+} from './job-tracker/ApplicationsTable'
 import ApplicationReviewsModal from './job-tracker/ApplicationReviewsModal'
 
 const KanbanBoard = lazy(() => import('./job-tracker/KanbanBoard'))
@@ -1166,7 +1170,7 @@ function FocusArrivalBanner({
   )
 }
 
-function QuickCreatePanel({
+export function QuickCreatePanel({
   draft,
   creating,
   isLight,
@@ -1188,6 +1192,24 @@ function QuickCreatePanel({
   const inputClass = `rounded-xl border px-3 py-2 text-xs text-text-primary outline-none focus:border-accent-blue/40 focus:ring-2 focus:ring-accent-blue/20 transition-all shadow-sm ${
     isLight ? 'border-bg-hover bg-white hover:border-gray-300' : 'border-white/[0.08] bg-black/25 hover:border-white/15'
   }`
+  const cityGroups = getSuggestionGroups(STANDARD_CITY_OPTIONS, citySuggestions)
+  const positionGroups = getSuggestionGroups(STANDARD_POSITION_OPTIONS, positionSuggestions)
+  const renderSuggestionOptions = (groups: ReturnType<typeof getSuggestionGroups>) => (
+    <>
+      <optgroup label="标准选项">
+        {groups.standard.map((value) => (
+          <option key={`standard-${value}`} value={value} />
+        ))}
+      </optgroup>
+      {groups.history.length > 0 ? (
+        <optgroup label="历史记录">
+          {groups.history.map((value) => (
+            <option key={`history-${value}`} value={value} />
+          ))}
+        </optgroup>
+      ) : null}
+    </>
+  )
 
   return (
     <section
@@ -1251,9 +1273,7 @@ function QuickCreatePanel({
             className={inputClass}
           />
           <datalist id="quick-create-city-suggestions">
-            {citySuggestions.map((city) => (
-              <option key={city} value={city} />
-            ))}
+            {renderSuggestionOptions(cityGroups)}
           </datalist>
         </label>
         <label className="flex flex-col gap-1.5 text-xs text-text-secondary">
@@ -1266,9 +1286,7 @@ function QuickCreatePanel({
             className={inputClass}
           />
           <datalist id="quick-create-position-suggestions">
-            {positionSuggestions.map((position) => (
-              <option key={position} value={position} />
-            ))}
+            {renderSuggestionOptions(positionGroups)}
           </datalist>
         </label>
         <label className="flex flex-col gap-1.5 text-xs text-text-secondary">

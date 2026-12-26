@@ -1,8 +1,15 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import SettingsDrawer from './index'
 import { useInterviewStore } from '@/stores/configStore'
+
+const preferencesImport = vi.hoisted(() => ({ loaded: false }))
+vi.mock('./PreferencesTab', async () => {
+  const actual = await vi.importActual<typeof import('./PreferencesTab')>('./PreferencesTab')
+  preferencesImport.loaded = true
+  return actual
+})
 
 describe('SettingsDrawer', () => {
   beforeEach(() => {
@@ -59,6 +66,26 @@ describe('SettingsDrawer', () => {
         whisper_models: ['tiny', 'base'],
       },
     } as any)
+  })
+
+  it('loads PreferencesTab only when the general tab is opened', async () => {
+    preferencesImport.loaded = false
+    useInterviewStore.setState({ settingsOpen: false, settingsDrawerTab: 'general' })
+
+    render(<SettingsDrawer />)
+    expect(preferencesImport.loaded).toBe(false)
+    expect(screen.queryByText('常用偏好')).not.toBeInTheDocument()
+
+    await act(async () => {
+      useInterviewStore.setState({ settingsOpen: true, settingsDrawerTab: 'config' })
+    })
+    expect(preferencesImport.loaded).toBe(false)
+
+    await act(async () => {
+      useInterviewStore.setState({ settingsDrawerTab: 'general' })
+    })
+    expect(await screen.findByText('常用偏好', {}, { timeout: 5000 })).toBeInTheDocument()
+    expect(preferencesImport.loaded).toBe(true)
   })
 
   it('keeps focus on the active field when dirty state changes', async () => {

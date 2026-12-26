@@ -522,6 +522,102 @@ def test_refine_commit_session_lookup_failure_preserves_existing_qa(
     assert not any(event.get("type") == "answer_done" for event in broadcasts)
 
 
+def test_refine_commit_failure_preserves_concurrent_qa(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    session = _seed_original_qa()
+    broadcasts: list[dict] = []
+    writer_started = threading.Event()
+    writer_done = threading.Event()
+    writer_completed_before_failure: list[bool] = []
+
+    def fake_stream(model_cfg, messages, system_prompt=None, **_kwargs):
+        yield ("text", "改写后的答案")
+
+    def fail_after_concurrent_writer(event):
+        broadcasts.append(event)
+        if event.get("type") == "answer_done":
+            writer_started.set()
+            writer_completed_before_failure.append(writer_done.wait(timeout=2))
+            raise RuntimeError("broadcast failed after concurrent write")
+
+    def concurrent_writer():
+        if writer_started.wait(timeout=2):
+            with answer_worker.conversation_lock:
+                session.add_qa("并发问题", "并发回答", qa_id="concurrent-1")
+            writer_done.set()
+
+    monkeypatch.setattr(answer_worker, "chat_stream_single_model", fake_stream)
+    deps = replace(_deps(broadcasts=broadcasts), broadcast=fail_after_concurrent_writer)
+    writer = threading.Thread(target=concurrent_writer)
+    writer.start()
+    answer_worker.process_question_parallel(
+        (
+            "原始问题", None, True, "manual_text",
+            {"origin": "manual_refine", "refine_qa_id": "orig-1", "refine_action": "shorter",
+             "refine_original_question": "原始问题", "refine_original_answer": "原始回答"},
+        ),
+        seq=9, model_idx=0, sess_v=0, deps=deps,
+    )
+    writer.join(timeout=2)
+    assert not writer.is_alive()
+    assert writer_completed_before_failure == [True]
+    assert [qa.id for qa in session.qa_pairs] == ["orig-1", "concurrent-1"]
+
+
+def test_refine_commit_failure_restores_evicted_qa_and_preserves_concurrent_qa(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    reset_session()
+    session = get_session()
+    for index in range(80):
+        session.add_qa(f"问题 {index}", f"回答 {index}", qa_id=f"original-{index}")
+    broadcasts: list[dict] = []
+    writer_started = threading.Event()
+    writer_done = threading.Event()
+    writer_completed_before_failure: list[bool] = []
+
+    def fake_stream(model_cfg, messages, system_prompt=None, **_kwargs):
+        yield ("text", "改写后的答案")
+
+    def fail_after_concurrent_writer(event):
+        broadcasts.append(event)
+        if event.get("type") == "answer_done":
+            writer_started.set()
+            writer_completed_before_failure.append(writer_done.wait(timeout=2))
+            raise RuntimeError("broadcast failed after concurrent write")
+
+    def concurrent_writer():
+        if writer_started.wait(timeout=2):
+            with answer_worker.conversation_lock:
+                session.add_qa("并发问题", "并发回答", qa_id="concurrent-1")
+            writer_done.set()
+
+    monkeypatch.setattr(answer_worker, "chat_stream_single_model", fake_stream)
+    deps = replace(_deps(broadcasts=broadcasts), broadcast=fail_after_concurrent_writer)
+    writer = threading.Thread(target=concurrent_writer)
+    writer.start()
+    answer_worker.process_question_parallel(
+        (
+            "问题 0", None, True, "manual_text",
+            {"origin": "manual_refine", "refine_qa_id": "original-0", "refine_action": "shorter",
+             "refine_original_question": "问题 0", "refine_original_answer": "回答 0"},
+        ),
+        seq=9, model_idx=0, sess_v=0, deps=deps,
+    )
+    writer.join(timeout=2)
+    assert not writer.is_alive()
+    assert writer_completed_before_failure == [True]
+    assert len(session.qa_pairs) == session.MAX_QA_PAIRS
+    ids = [qa.id for qa in session.qa_pairs]
+    assert "original-79" in ids
+    assert "original-0" not in ids
+    assert "original-1" in ids
+    assert "concurrent-1" in ids
+    assert len(ids) == len(set(ids)) == session.MAX_QA_PAIRS
+    assert not any(qa.id.startswith("qa-9-") for qa in session.qa_pairs)
+
+
 def test_refine_commit_failure_restores_full_qa_snapshot_at_capacity(
     monkeypatch: pytest.MonkeyPatch,
 ):
@@ -583,6 +679,55 @@ def test_refine_commit_failure_restores_full_qa_snapshot_at_capacity(
     assert [id(qa) for qa in session.qa_pairs] == [id(qa) for qa in original_pairs]
     assert any(event.get("type") == "answer_error" for event in broadcasts)
     assert not any(qa.id not in set(original_ids) for qa in session.qa_pairs)
+
+
+def test_refine_commit_failure_restores_qa_evicted_by_temporary_refine_slot(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    reset_session()
+    session = get_session()
+    for index in range(session.MAX_QA_PAIRS - 1):
+        session.add_qa(f"问题 {index}", f"回答 {index}", qa_id=f"original-{index}")
+    broadcasts: list[dict] = []
+    writer_started = threading.Event()
+    writer_done = threading.Event()
+    writer_completed_before_failure: list[bool] = []
+
+    def fake_stream(model_cfg, messages, system_prompt=None, **_kwargs):
+        yield ("text", "改写后的答案")
+
+    def fail_after_concurrent_writer(event):
+        broadcasts.append(event)
+        if event.get("type") == "answer_done":
+            writer_started.set()
+            writer_completed_before_failure.append(writer_done.wait(timeout=2))
+            raise RuntimeError("broadcast failed after concurrent write")
+
+    def concurrent_writer():
+        if writer_started.wait(timeout=2):
+            with answer_worker.conversation_lock:
+                session.add_qa("并发问题", "并发回答", qa_id="concurrent-1")
+            writer_done.set()
+
+    monkeypatch.setattr(answer_worker, "chat_stream_single_model", fake_stream)
+    deps = replace(_deps(broadcasts=broadcasts), broadcast=fail_after_concurrent_writer)
+    writer = threading.Thread(target=concurrent_writer)
+    writer.start()
+    answer_worker.process_question_parallel(
+        (
+            "问题 0", None, True, "manual_text",
+            {"origin": "manual_refine", "refine_qa_id": "original-0", "refine_action": "shorter",
+             "refine_original_question": "问题 0", "refine_original_answer": "回答 0"},
+        ),
+        seq=9, model_idx=0, sess_v=0, deps=deps,
+    )
+    writer.join(timeout=2)
+    assert not writer.is_alive()
+    assert writer_completed_before_failure == [True]
+    expected_ids = [f"original-{index}" for index in range(session.MAX_QA_PAIRS - 1)]
+    assert [qa.id for qa in session.qa_pairs] == expected_ids + ["concurrent-1"]
+    assert len(session.qa_pairs) == session.MAX_QA_PAIRS
+    assert any(event.get("type") == "answer_error" for event in broadcasts)
 
 
 def test_refine_commit_skips_when_session_is_no_longer_current(

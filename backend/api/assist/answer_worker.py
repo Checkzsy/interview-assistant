@@ -889,8 +889,8 @@ def _process_question_parallel(
             # qa_pairs mutations are serialized by conversation_lock; this
             # commit also runs under _commit_lock.
             session = None
+            added_qa = None
             pre_qa_pairs = None
-            added_qa_id = None
             try:
                 if not deps.is_session_current(sess_v):
                     streaming_registry.clear(qa_id)
@@ -905,7 +905,6 @@ def _process_question_parallel(
                         source=source,
                         model_name=model_cfg.name,
                     )
-                    added_qa_id = added_qa.id
                 _broadcast(
                     {
                         "type": "answer_done",
@@ -929,17 +928,38 @@ def _process_question_parallel(
                     }
                 )
             except Exception as exc:
-                if session is not None and pre_qa_pairs is not None:
+                if session is not None and added_qa is not None:
                     try:
                         with conversation_lock:
-                            session.qa_pairs = list(pre_qa_pairs)
-                            rollback_removed_added = added_qa_id is None or all(
-                                qa.id != added_qa_id for qa in session.qa_pairs
+                            added_qa_index = next(
+                                (
+                                    index
+                                    for index, qa in enumerate(session.qa_pairs)
+                                    if qa is added_qa
+                                ),
+                                None,
                             )
+                            rollback_removed_added = added_qa_index is not None
+                            if rollback_removed_added:
+                                session.qa_pairs.pop(added_qa_index)
+                                # Restore pre-existing QA evicted because the failed
+                                # refine temporarily occupied a capacity slot, without
+                                # overwriting concurrent additions.
+                                retained_ids = {id(qa) for qa in session.qa_pairs}
+                                missing_pre_qa = [
+                                    qa
+                                    for qa in pre_qa_pairs or ()
+                                    if id(qa) not in retained_ids
+                                ]
+                                if missing_pre_qa:
+                                    session.qa_pairs[:0] = missing_pre_qa
+                                    excess = len(session.qa_pairs) - session.MAX_QA_PAIRS
+                                    if excess > 0:
+                                        del session.qa_pairs[:excess]
                         if not rollback_removed_added:
                             deps.error_logger.error(
                                 "_commit_refine rollback did not remove added qa id=%s seq=%d",
-                                added_qa_id,
+                                added_qa.id,
                                 seq,
                             )
                     except Exception as rollback_exc:

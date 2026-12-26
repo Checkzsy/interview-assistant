@@ -513,4 +513,57 @@ describe('configStore qaPairs cap', () => {
     expect(state.streamingIds).toHaveLength(200)
     expect(state.currentStreamingId).toBe('stream-200')
   })
+
+  it('rejects a hydrated currentStreamingId that points to a completed retained pair', () => {
+    useInterviewStore.setState({
+      qaPairs: [
+        completedPair(1),
+        { ...completedPair(2), id: 'stream-1', status: 'streaming' as const },
+      ],
+      streamingIds: ['stream-1'],
+      currentStreamingId: 'qa-1',
+    })
+
+    useInterviewStore.getState().startAnswer('qa-1', '问题 1')
+
+    const state = useInterviewStore.getState()
+    expect(state.qaPairs.map((qa) => qa.id)).toEqual(['qa-1', 'stream-1'])
+    expect(state.qaPairs.find((qa) => qa.id === 'qa-1')?.status).toBe('done')
+    expect(state.qaPairs.find((qa) => qa.id === 'stream-1')?.status).toBe('streaming')
+    expect(state.streamingIds).toEqual(['stream-1'])
+    expect(state.currentStreamingId).toBe('stream-1')
+  })
+
+  it('clears a hydrated currentStreamingId pointing to a completed pair when no streaming pair is active', () => {
+    useInterviewStore.setState({
+      qaPairs: [completedPair(1)],
+      streamingIds: [],
+      currentStreamingId: 'qa-1',
+    })
+
+    useInterviewStore.getState().startAnswer('qa-1', '问题 1')
+
+    const state = useInterviewStore.getState()
+    expect(state.qaPairs.map((qa) => qa.id)).toEqual(['qa-1'])
+    expect(state.streamingIds).toEqual([])
+    expect(state.currentStreamingId).toBeNull()
+  })
+
+  it('keeps a currentStreamingId that is active by status even when absent from streamingIds', () => {
+    useInterviewStore.setState({
+      qaPairs: [
+        completedPair(1),
+        { ...completedPair(2), id: 'active-status', status: 'streaming' as const },
+        { ...completedPair(3), id: 'stream-1', status: 'streaming' as const },
+      ],
+      streamingIds: ['stream-1'],
+      currentStreamingId: 'active-status',
+    })
+
+    useInterviewStore.getState().startAnswer('qa-1', '问题 1')
+
+    const state = useInterviewStore.getState()
+    expect(state.qaPairs.map((qa) => qa.id)).toEqual(['qa-1', 'active-status', 'stream-1'])
+    expect(state.currentStreamingId).toBe('active-status')
+  })
 })

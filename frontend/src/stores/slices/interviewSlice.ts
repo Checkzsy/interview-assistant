@@ -41,7 +41,7 @@ function capQaPairs(
     : qaPairs
   const retainedIds = new Set(cappedPairs.map((qa) => qa.id))
   const cappedStreamingIds = Array.from(new Set(streamingIds)).filter((id) => retainedIds.has(id))
-  const cappedCurrent = currentStreamingId && retainedIds.has(currentStreamingId)
+  const cappedCurrent = currentStreamingId && activeIds.has(currentStreamingId)
     ? currentStreamingId
     : cappedStreamingIds.length > 0 ? cappedStreamingIds[cappedStreamingIds.length - 1] : null
   return {

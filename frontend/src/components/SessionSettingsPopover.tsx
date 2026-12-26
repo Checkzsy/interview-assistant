@@ -11,13 +11,21 @@ import {
 } from 'lucide-react'
 import { useShallow } from 'zustand/react/shallow'
 import { useInterviewStore } from '@/stores/configStore'
-import { updateConfigAndRefresh } from '@/lib/configSync'
+import { refreshConfig, updateConfigAndRefresh } from '@/lib/configSync'
+import { api, type AnswerStylePreset } from '@/lib/api'
 
 interface SessionSettingsPopoverProps {
   open: boolean
   onClose: () => void
   anchorRef: React.RefObject<HTMLElement | null>
 }
+
+const PRESET_OPTIONS: { value: AnswerStylePreset; label: string }[] = [
+  { value: 'default', label: '默认回答风格' },
+  { value: 'concise_conversational', label: '简洁口语' },
+  { value: 'structured_star', label: '结构化 STAR' },
+  { value: 'technical_deep_dive', label: '技术深挖' },
+]
 
 const formatTokens = (n: number) => {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`
@@ -43,6 +51,12 @@ export default function SessionSettingsPopover({
   const [editingLang, setEditingLang] = useState(false)
   const [posInput, setPosInput] = useState('')
   const [langInput, setLangInput] = useState('')
+  const [configBusy, setConfigBusy] = useState(false)
+  const [presetError, setPresetError] = useState<'' | 'save' | 'refresh'>('')
+
+  useEffect(() => {
+    setPresetError('')
+  }, [open])
 
   useEffect(() => {
     if (!open) return
@@ -67,16 +81,65 @@ export default function SessionSettingsPopover({
 
   const thinkOn = !!config?.think_mode
   const handleThinkToggle = async () => {
+    if (configBusy) return
     const next = !thinkOn
-    await updateConfigAndRefresh({ think_mode: next, think_effort: next ? 'xhigh' : 'off' })
+    setConfigBusy(true)
+    try {
+      await updateConfigAndRefresh({ think_mode: next, think_effort: next ? 'xhigh' : 'off' })
+    } finally {
+      setConfigBusy(false)
+    }
   }
   const handlePos = async (val: string) => {
     const v = val.trim()
-    if (v && v !== config?.position) await updateConfigAndRefresh({ position: v })
+    if (configBusy || !v || v === config?.position) return
+    setConfigBusy(true)
+    try {
+      await updateConfigAndRefresh({ position: v })
+    } finally {
+      setConfigBusy(false)
+    }
   }
   const handleLang = async (val: string) => {
     const v = val.trim()
-    if (v && v !== config?.language) await updateConfigAndRefresh({ language: v })
+    if (configBusy || !v || v === config?.language) return
+    setConfigBusy(true)
+    try {
+      await updateConfigAndRefresh({ language: v })
+    } finally {
+      setConfigBusy(false)
+    }
+  }
+  const handlePresetSelect = async (value: AnswerStylePreset) => {
+    if (configBusy || value === (config?.answer_style_preset ?? 'default')) return
+    setConfigBusy(true)
+    setPresetError('')
+    try {
+      await api.updateConfig({ answer_style_preset: value })
+    } catch {
+      setPresetError('save')
+      setConfigBusy(false)
+      return
+    }
+    try {
+      await refreshConfig()
+    } catch {
+      setPresetError('refresh')
+    } finally {
+      setConfigBusy(false)
+    }
+  }
+  const handleRefreshRetry = async () => {
+    if (configBusy) return
+    setConfigBusy(true)
+    try {
+      await refreshConfig()
+      setPresetError('')
+    } catch {
+      setPresetError('refresh')
+    } finally {
+      setConfigBusy(false)
+    }
   }
 
   const tokenByModel = Object.entries(tokenUsage.byModel || {}).map(([name, v]) => [
@@ -115,7 +178,9 @@ export default function SessionSettingsPopover({
           <button
             type="button"
             onClick={handleThinkToggle}
-            className="w-full flex items-start gap-3 p-3 text-left hover:bg-bg-tertiary/40 transition-colors"
+            disabled={configBusy}
+            className="w-full flex items-start gap-3 p-3 text-left hover:bg-bg-tertiary/40 transition-colors disabled:cursor-not-allowed disabled:opacity-50"
+            aria-label="思考模式切换"
             aria-pressed={thinkOn}
           >
             <div className="mt-0.5 flex-shrink-0">
@@ -168,6 +233,59 @@ export default function SessionSettingsPopover({
           </div>
         </section>
 
+        {/* ── 回答风格 ── */}
+        <section aria-label="回答风格" aria-busy={configBusy}>
+          <div className="flex items-center justify-between mb-1.5">
+            <label className="flex items-center gap-1.5 text-[10px] font-semibold tracking-wider text-text-muted uppercase">
+              <Sparkles className="w-3 h-3" />
+              回答风格
+            </label>
+            {configBusy && (
+              <span className="text-[10px] text-text-muted">
+                {presetError === 'refresh' ? '正在刷新…' : '正在保存…'}
+              </span>
+            )}
+          </div>
+          <div className="grid grid-cols-2 gap-1.5">
+            {PRESET_OPTIONS.map((preset) => (
+              <button
+                key={preset.value}
+                type="button"
+                aria-label={preset.label}
+                aria-pressed={(config?.answer_style_preset ?? 'default') === preset.value}
+                disabled={configBusy}
+                onClick={() => void handlePresetSelect(preset.value)}
+                className={`rounded-lg border px-2 py-1.5 text-[10px] transition-colors disabled:opacity-50 ${
+                  (config?.answer_style_preset ?? 'default') === preset.value
+                    ? 'border-accent-blue/50 bg-accent-blue/10 text-accent-blue'
+                    : 'border-bg-hover/50 text-text-secondary hover:bg-bg-tertiary/50'
+                }`}
+              >
+                {preset.label}
+              </button>
+            ))}
+          </div>
+          {presetError && (
+            <div role="alert" className="mt-1.5 flex items-center justify-between gap-2 text-[10px] text-accent-red">
+              <span>
+                {presetError === 'save'
+                  ? '回答风格保存失败，请重试。'
+                  : '回答风格已保存，但刷新失败，请重试刷新。'}
+              </span>
+              {presetError === 'refresh' && (
+                <button
+                  type="button"
+                  disabled={configBusy}
+                  onClick={() => void handleRefreshRetry()}
+                  className="shrink-0 rounded border border-accent-red/40 px-1.5 py-0.5 hover:bg-accent-red/10 disabled:opacity-50"
+                >
+                  重试刷新
+                </button>
+              )}
+            </div>
+          )}
+        </section>
+
         {/* ── 岗位 ── */}
         <section>
           <label className="flex items-center gap-1.5 text-[10px] font-semibold tracking-wider text-text-muted uppercase mb-1.5">
@@ -177,6 +295,7 @@ export default function SessionSettingsPopover({
           {editingPos ? (
             <div className="flex items-center gap-1.5">
               <input
+                disabled={configBusy}
                 value={posInput}
                 onChange={(e) => setPosInput(e.target.value)}
                 autoFocus
@@ -192,6 +311,7 @@ export default function SessionSettingsPopover({
               />
               <button
                 type="button"
+                disabled={configBusy}
                 onClick={() => {
                   if (posInput.trim()) void handlePos(posInput.trim())
                   setEditingPos(false)
@@ -205,6 +325,8 @@ export default function SessionSettingsPopover({
           ) : (
             <div className="flex items-center gap-1.5">
               <select
+                aria-label="目标岗位"
+                disabled={configBusy}
                 value={config?.position ?? ''}
                 onChange={(e) => {
                   if (e.target.value === '__custom__') {
@@ -225,6 +347,7 @@ export default function SessionSettingsPopover({
                 <option value="__custom__">自定义...</option>
               </select>
               <button
+                disabled={configBusy}
                 type="button"
                 onClick={() => {
                   setPosInput(config?.position ?? '')
@@ -248,6 +371,7 @@ export default function SessionSettingsPopover({
           {editingLang ? (
             <div className="flex items-center gap-1.5">
               <input
+                disabled={configBusy}
                 value={langInput}
                 onChange={(e) => setLangInput(e.target.value)}
                 autoFocus
@@ -262,6 +386,7 @@ export default function SessionSettingsPopover({
                 className="flex-1 bg-bg-tertiary/60 text-text-primary text-xs rounded-lg px-2.5 py-2 border border-accent-blue/60 focus:outline-none focus:border-accent-blue"
               />
               <button
+                disabled={configBusy}
                 type="button"
                 onClick={() => {
                   if (langInput.trim()) void handleLang(langInput.trim())
@@ -276,6 +401,8 @@ export default function SessionSettingsPopover({
           ) : (
             <div className="flex items-center gap-1.5">
               <select
+                aria-label="目标语言"
+                disabled={configBusy}
                 value={config?.language ?? ''}
                 onChange={(e) => {
                   if (e.target.value === '__custom__') {
@@ -296,6 +423,7 @@ export default function SessionSettingsPopover({
                 <option value="__custom__">自定义...</option>
               </select>
               <button
+                disabled={configBusy}
                 type="button"
                 onClick={() => {
                   setLangInput(config?.language ?? '')

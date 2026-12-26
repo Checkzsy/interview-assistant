@@ -2,6 +2,10 @@ import { act, render, screen, waitFor, fireEvent, within } from '@testing-librar
 import dayjs from 'dayjs'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import JobTracker from './JobTracker'
+import {
+  STANDARD_CITY_OPTIONS,
+  STANDARD_POSITION_OPTIONS,
+} from './job-tracker/ApplicationsTable'
 import { useInterviewStore } from '@/stores/configStore'
 import { useUiPrefsStore } from '@/stores/uiPrefsStore'
 
@@ -1213,7 +1217,7 @@ describe('JobTracker', () => {
     expect(await screen.findByRole('button', { name: '查看 Acme 详情' })).toBeInTheDocument()
   })
 
-  it('builds deduplicated non-empty city and position suggestions from all applications', async () => {
+  it('merges standard candidates with deduplicated non-empty history suggestions', async () => {
     apiMock.jobTrackerApplications.mockResolvedValueOnce({
       items: [
         applicationRow(1, 'Acme', { city: 'Shanghai', position: 'Frontend Engineer', stage: 'applied' }),
@@ -1239,8 +1243,8 @@ describe('JobTracker', () => {
       document.getElementById(positionInput.getAttribute('list') ?? '')?.querySelectorAll('option') ?? [],
     ).map((option) => option.getAttribute('value'))
 
-    expect(cityOptions).toEqual(['Shanghai', 'Beijing'])
-    expect(positionOptions).toEqual(['Frontend Engineer', 'Data Scientist'])
+    expect(cityOptions).toEqual(STANDARD_CITY_OPTIONS)
+    expect(positionOptions).toEqual([...STANDARD_POSITION_OPTIONS, 'Data Scientist'])
   })
 
   it('keeps free-text city and position input when saving a new application', async () => {
@@ -1271,7 +1275,7 @@ describe('JobTracker', () => {
     })))
   })
 
-  it('renders empty suggestions without blocking creation when there is no history', async () => {
+  it('still renders standard candidates without blocking creation when there is no history', async () => {
     apiMock.jobTrackerApplications.mockResolvedValueOnce({ items: [] })
     apiMock.jobTrackerListOffers.mockResolvedValue({ items: [] })
     apiMock.jobTrackerCreateApplication.mockResolvedValue({
@@ -1285,8 +1289,12 @@ describe('JobTracker', () => {
 
     const cityInput = screen.getByPlaceholderText('例如 上海 / Remote')
     const positionInput = screen.getByPlaceholderText('例如 Frontend Engineer')
-    expect(document.getElementById(cityInput.getAttribute('list') ?? '')?.querySelectorAll('option')).toHaveLength(0)
-    expect(document.getElementById(positionInput.getAttribute('list') ?? '')?.querySelectorAll('option')).toHaveLength(0)
+    expect(document.getElementById(cityInput.getAttribute('list') ?? '')?.querySelectorAll('option')).toHaveLength(
+      STANDARD_CITY_OPTIONS.length,
+    )
+    expect(document.getElementById(positionInput.getAttribute('list') ?? '')?.querySelectorAll('option')).toHaveLength(
+      STANDARD_POSITION_OPTIONS.length,
+    )
 
     fireEvent.change(screen.getByPlaceholderText('例如 OpenAI'), { target: { value: 'FirstCo' } })
     fireEvent.change(cityInput, { target: { value: 'Remote' } })

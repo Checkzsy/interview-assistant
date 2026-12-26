@@ -108,7 +108,16 @@ _skipped_commit_seqs: set[int] = set()
 _next_commit_seq = 0
 _next_submit_seq = 0
 _commit_lock = threading.Lock()
-_commit_failures: deque[tuple[int, Exception]] = deque(maxlen=32)
+
+
+@dataclass(frozen=True)
+class CommitFailure:
+    seq: int
+    error_type: str
+    message: str
+
+
+_commit_failures: deque[CommitFailure] = deque(maxlen=32)
 
 _recent_asr_turn_monos: list[float] = []
 _knowledge_worker: Optional[BoundedTaskWorker] = None
@@ -613,6 +622,7 @@ def _reset_answer_state():
     with _commit_lock:
         _commit_buffer.clear()
         _skipped_commit_seqs.clear()
+        _commit_failures.clear()
         _next_commit_seq = next_commit_seq
 
 
@@ -694,7 +704,15 @@ def _physical_busy_models_locked() -> set[int]:
 
 
 def _record_commit_failure(seq: int, exc: Exception) -> None:
-    _commit_failures.append((seq, exc))
+    # Called by drain_commit_queue while _commit_lock is already held.
+    _commit_failures.append(
+        CommitFailure(seq=seq, error_type=type(exc).__name__, message=str(exc))
+    )
+
+
+def _commit_failure_snapshot() -> tuple[CommitFailure, ...]:
+    with _commit_lock:
+        return tuple(_commit_failures)
 
 
 def _drain_commit_queue_locked():

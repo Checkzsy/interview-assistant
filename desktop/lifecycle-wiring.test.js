@@ -44,6 +44,10 @@ function extractBracedBody(source, marker) {
   throw new Error(`${marker} 函数体括号不匹配`);
 }
 
+// Wiring guards below stay source-based: Electron's main module is not loadable in
+// node:test without changing production seams. Keep each guard focused on ordering,
+// ownership, and call-site wiring; helper state behavior is exercised below.
+
 test('all occupied candidate ports fails startup instead of guessing a free port', () => {
   const body = extractBracedBody(MAIN_SOURCE, 'app.whenReady().then(async () => {');
   const portIndex = body.indexOf('PORT = await resolveServerPort(');
@@ -519,63 +523,82 @@ test('startup window lifecycle does not quit while main window is pending', () =
   assert.match(closeHandler, /preventDefault\(\)/, '拦截必须通过 preventDefault 实现');
 });
 
-test('createStartupWindow guards ready-to-show/close and loads inline html', () => {
-  const body = extractBracedBody(MAIN_SOURCE, 'function createStartupWindow()');
+test('actual startup window handlers enforce close, quit, and destroyed-window guards', () => {
+  const vm = require('node:vm');
+  const created = [];
+  const events = [];
+  class FakeBrowserWindow extends EventEmitter {
+    constructor(options) {
+      super();
+      this.options = options;
+      this.destroyed = false;
+      this.webContents = new EventEmitter();
+      created.push(this);
+    }
 
-  assert.match(body, /isDestroyed\(\)/, '创建前必须防重复创建');
-  assert.match(body, /once\('ready-to-show'/, '占位窗口必须等首帧就绪再显示');
-  assert.match(body, /show\(\)/, '占位窗口必须真正显示');
-  assert.match(body, /nodeIntegration: false/, '占位窗口必须关闭 node 集成');
-  assert.match(body, /data:text\/html/, '占位页面必须内联');
-});
-
-test('closeStartupWindow is idempotent and marks the window before closing', () => {
-  const body = extractBracedBody(MAIN_SOURCE, 'function closeStartupWindow()');
-
-  assert.match(body, /isDestroyed\(\)/, '重复关闭必须安全返回');
-  assert.match(body, /_closing = true/, '关闭前必须标记 _closing');
-  assert.match(body, /startupWindow = null/, '关闭后必须清引用');
-});
-
-test('simulated startup window never blocks quit or drops user-initiated close', () => {
-  // 用假窗口模拟真实事件序列：默认 close 被拦截（startupInProgress），closeStartupWindow 放行。
-  const closed = [];
-  const fakeWindow = {
-    isDestroyed: () => false,
-    _closing: false,
-    listeners: {},
-    once(ev, fn) { this.listeners[ev] = fn; },
-    on(ev, fn) { this.listeners[ev] = fn; },
-    show() { closed.push('show'); },
-    loadURL: async () => {},
+    isDestroyed() { return this.destroyed; }
+    show() { events.push('show'); }
+    loadURL(url) { this.url = url; return Promise.resolve(); }
     close() {
-      if (this._closing) { closed.push('closed'); this.listeners.closed?.(); }
-      else this.listeners.close?.({ preventDefault: () => closed.push('preventDefault') });
-    },
-  };
-  let startupInProgress = true;
-
-  // 注册与 main.js 相同的 close 拦截逻辑：启动中且非主动关闭时 preventDefault。
-  fakeWindow.on('close', (e) => {
-    if (startupInProgress && !fakeWindow._closing) e.preventDefault();
+      let prevented = false;
+      this.emit('close', { preventDefault: () => { prevented = true; events.push('preventDefault'); } });
+      if (!prevented) {
+        this.destroyed = true;
+        events.push('closed');
+        this.emit('closed');
+      }
+    }
+  }
+  const startupBodies = [
+    extractBracedBody(MAIN_SOURCE, 'function createStartupWindow()'),
+    extractBracedBody(MAIN_SOURCE, 'function closeStartupWindow()'),
+  ];
+  const context = vm.createContext({
+    APP_DISPLAY_NAME: 'Peanuts DS',
+    BrowserWindow: FakeBrowserWindow,
+    encodeURIComponent,
   });
+  const { createStartupWindow, closeStartupWindow, getStartupWindow, setStartupState } = vm.runInContext(
+    `(() => {\nlet startupWindow = null; let startupInProgress = true; let isQuitting = false;\nfunction createStartupWindow() ${startupBodies[0]}\nfunction closeStartupWindow() ${startupBodies[1]}\nreturn { createStartupWindow, closeStartupWindow, getStartupWindow: () => startupWindow, setStartupState: (next) => { startupInProgress = next.startupInProgress; isQuitting = next.isQuitting; } };\n})()`,
+    context,
+  );
 
-  // 1) 启动中用户误触关闭：close 事件被拦截（对应 main.js close handler 的 preventDefault）。
-  fakeWindow.close();
-  assert.deepEqual(closed, ['preventDefault'], '启动中必须拦截用户关闭');
+  const startupWindow = createStartupWindow();
+  assert.equal(createStartupWindow(), startupWindow, '已有未销毁启动窗口时必须复用');
+  assert.equal(created.length, 1, '启动窗口不得重复创建');
+  assert.equal(startupWindow.options.show, false, '启动窗口必须先以隐藏状态创建');
+  assert.equal(startupWindow.options.webPreferences.nodeIntegration, false, '启动窗口必须关闭 node 集成');
+  assert.equal(startupWindow.options.webPreferences.contextIsolation, true);
+  assert.match(startupWindow.url, /^data:text\/html;charset=utf-8,/);
+  startupWindow.emit('ready-to-show');
+  startupWindow.emit('ready-to-show');
+  assert.deepEqual(events, ['show'], '首帧就绪后只显示一次启动窗口');
 
-  // 2) 主窗就绪后按 main.js 顺序：show 主窗 -> 关占位窗（_closing 放行 -> closed 清引用）。
-  fakeWindow.show();
-  startupInProgress = false;
-  fakeWindow._closing = true;
-  fakeWindow.close();
-  assert.deepEqual(closed, ['preventDefault', 'show', 'closed'], '放行后 close 必须真实触发 closed');
+  startupWindow.close();
+  assert.deepEqual(events, ['show', 'preventDefault'], '启动中必须拦截用户关闭');
+  closeStartupWindow();
+  closeStartupWindow();
+  assert.deepEqual(events, ['show', 'preventDefault', 'closed'], '主动关闭必须放行 close 且重复关闭安全');
+  assert.equal(getStartupWindow(), null, 'closed 后必须清理启动窗口引用');
 
-  // 3) failStartup 路径再关一次也安全（幂等）：isDestroyed 才会跳过。
-  fakeWindow._closing = true;
-  fakeWindow.close();
-  assert.deepEqual(closed, ['preventDefault', 'show', 'closed', 'closed'], 'closeStartupWindow 必须幂等');
-  assert.ok(startupInProgress === false, '状态收敛后不再拦截 close');
+  setStartupState({ startupInProgress: true, isQuitting: true });
+  const quitWindow = createStartupWindow();
+  quitWindow.close();
+  assert.equal(getStartupWindow(), null, '主动退出时必须放行启动窗口关闭');
+
+  setStartupState({ startupInProgress: false, isQuitting: false });
+  const readyWindow = createStartupWindow();
+  readyWindow.close();
+  assert.equal(getStartupWindow(), null, '启动完成后必须允许用户关闭窗口');
+
+  setStartupState({ startupInProgress: true, isQuitting: false });
+  const destroyedWindow = createStartupWindow();
+  destroyedWindow.destroyed = true;
+  const eventCount = events.length;
+  closeStartupWindow();
+  assert.equal(events.length, eventCount, '已销毁但仍被引用的启动窗口不得再次 close');
+  assert.equal(getStartupWindow(), null, '销毁路径必须清理启动窗口引用');
+  assert.notEqual(createStartupWindow(), destroyedWindow, '已销毁的启动窗口必须允许重建');
 });
 
 test('bootstrap installs redaction and fatal logging before requiring main', () => {
