@@ -255,10 +255,10 @@ def test_model_language_cache_is_stable_without_mutation(monkeypatch, lane):
     old = factory.get_stt_engine(provider="whisper", model_size="small", language="zh")
     old._model = object()
     other = factory.get_stt_engine(provider="whisper", model_size="small", language="en")
-    factory.set_whisper_language("en")
     assert other is not old
     assert old.language == "zh"
     assert old.is_loaded
+    assert factory.get_stt_engine(provider="whisper", model_size="small", language="en") is other
     assert factory.get_stt_engine(provider="whisper", model_size="small", language="zh") is old
 
 

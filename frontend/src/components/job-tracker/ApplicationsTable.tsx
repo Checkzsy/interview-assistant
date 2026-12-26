@@ -42,8 +42,42 @@ import type { EditorDraft, SaveNotice } from './applicationsTableModel'
 import { useUiPrefsStore } from '@/stores/uiPrefsStore'
 import { isLightColorScheme } from '@/lib/colorScheme'
 
+export const STANDARD_CITY_OPTIONS = ['Shanghai', 'Beijing', 'Shenzhen', 'Guangzhou', 'Hangzhou', 'Remote']
+export const STANDARD_POSITION_OPTIONS = [
+  'Frontend Engineer',
+  'Backend Engineer',
+  'Full Stack Engineer',
+  'Product Manager',
+  'Data Analyst',
+  'QA Engineer',
+]
+
+type SuggestionGroups = {
+  standard: string[]
+  history: string[]
+}
+
+export function mergeSuggestionOptions(standardOptions: string[], historySuggestions: string[]): string[] {
+  const seen = new Set<string>()
+  const merged: string[] = []
+  for (const value of [...standardOptions, ...historySuggestions]) {
+    if (!value.trim() || seen.has(value)) continue
+    seen.add(value)
+    merged.push(value)
+  }
+  return merged
+}
+
+export function getSuggestionGroups(standardOptions: string[], historySuggestions: string[]): SuggestionGroups {
+  const standard = mergeSuggestionOptions(standardOptions, [])
+  const history = mergeSuggestionOptions([], historySuggestions).filter((value) => !standard.includes(value))
+  return { standard, history }
+}
+
 type Props = {
   applications: Application[]
+  citySuggestions?: string[]
+  positionSuggestions?: string[]
   offerByAppId: Map<number, Offer>
   onPatch: (id: number, patch: Partial<Application>) => void | Promise<boolean>
   onDelete: (id: number) => void
@@ -64,6 +98,8 @@ type Props = {
 
 export default function ApplicationsTable({
   applications,
+  citySuggestions = [],
+  positionSuggestions = [],
   offerByAppId,
   onPatch,
   onDelete,
@@ -103,6 +139,24 @@ export default function ApplicationsTable({
   const [deleteConfirmTarget, setDeleteConfirmTarget] = useState<Application | null>(null)
   const detailRef = useRef<HTMLElement | null>(null)
   const savingRef = useRef(false)
+  const positionGroups = getSuggestionGroups(STANDARD_POSITION_OPTIONS, positionSuggestions)
+  const cityGroups = getSuggestionGroups(STANDARD_CITY_OPTIONS, citySuggestions)
+  const renderSuggestionOptions = (groups: SuggestionGroups) => (
+    <>
+      <optgroup label="标准选项">
+        {groups.standard.map((value) => (
+          <option key={`standard-${value}`} value={value} />
+        ))}
+      </optgroup>
+      {groups.history.length > 0 ? (
+        <optgroup label="历史记录">
+          {groups.history.map((value) => (
+            <option key={`history-${value}`} value={value} />
+          ))}
+        </optgroup>
+      ) : null}
+    </>
+  )
   const patch = useMemo(
     () => (current && draft ? buildPatch(current, draft) : {}),
     [current, draft],
@@ -941,19 +995,27 @@ export default function ApplicationsTable({
                     <label className="flex flex-col gap-1.5 text-xs text-text-secondary">
                       岗位名称
                       <input
+                        list="application-edit-position-suggestions"
                         value={draft.position}
                         onChange={(e) => setDraft({ ...draft, position: e.target.value })}
                         className={inputClass}
                       />
+                      <datalist id="application-edit-position-suggestions">
+                        {renderSuggestionOptions(positionGroups)}
+                      </datalist>
                     </label>
                     <label className="flex flex-col gap-1.5 text-xs text-text-secondary">
                       城市
                       <input
+                        list="application-edit-city-suggestions"
                         value={draft.city}
                         onChange={(e) => setDraft({ ...draft, city: e.target.value })}
                         placeholder="Remote / 上海"
                         className={inputClass}
                       />
+                      <datalist id="application-edit-city-suggestions">
+                        {renderSuggestionOptions(cityGroups)}
+                      </datalist>
                     </label>
                     <label className="flex flex-col gap-1.5 text-xs text-text-secondary">
                       当前阶段

@@ -665,8 +665,11 @@ def _process_question_parallel(
         deps.logger.info("ANSWER_CANCEL_BEFORE_START id=%s", qa_id)
         deps.mark_seq_skipped(seq)
         return
+    # Prefer the dispatch-time snapshot.  Falling back to get_config keeps
+    # this worker usable from older callers/tests that invoke it directly.
+    cfg = deps.config_snapshot if deps.config_snapshot is not None else get_config()
     try:
-        screen_prompt_cap = max(1, int(getattr(get_config(), "screen_perception_max_text_chars", 4000)))
+        screen_prompt_cap = max(1, int(getattr(cfg, "screen_perception_max_text_chars", 4000)))
     except Exception:
         screen_prompt_cap = 4000
     prompt_text = (
@@ -697,9 +700,6 @@ def _process_question_parallel(
             except Exception as exc:  # noqa: BLE001
                 deps.error_logger.warning("exam preflight event record failed: %s", exc)
 
-    # Prefer the dispatch-time snapshot.  Falling back to get_config keeps
-    # this worker usable from older callers/tests that invoke it directly.
-    cfg = deps.config_snapshot if deps.config_snapshot is not None else get_config()
     model_cfg = deps.model_cfg_snapshot
     if model_cfg is None and (model_idx < 0 or model_idx >= len(cfg.models)):
         deps.error_logger.warning(
@@ -886,15 +886,19 @@ def _process_question_parallel(
             return
 
         def _commit_refine():
-            pre_qa_len = 0
+            # qa_pairs mutations are serialized by conversation_lock; this
+            # commit also runs under _commit_lock.
+            session = None
+            added_qa = None
+            pre_qa_pairs = None
             try:
                 if not deps.is_session_current(sess_v):
                     streaming_registry.clear(qa_id)
                     return
                 with conversation_lock:
                     session = get_session()
-                    pre_qa_len = len(session.qa_pairs)
-                    session.add_qa(
+                    pre_qa_pairs = list(session.qa_pairs)
+                    added_qa = session.add_qa(
                         display_question,
                         full_answer,
                         qa_id=qa_id,
@@ -924,10 +928,48 @@ def _process_question_parallel(
                     }
                 )
             except Exception as exc:
-                with conversation_lock:
-                    session = get_session()
-                    if len(session.qa_pairs) > pre_qa_len:
-                        session.qa_pairs.pop()
+                if session is not None and added_qa is not None:
+                    try:
+                        with conversation_lock:
+                            added_qa_index = next(
+                                (
+                                    index
+                                    for index, qa in enumerate(session.qa_pairs)
+                                    if qa is added_qa
+                                ),
+                                None,
+                            )
+                            rollback_removed_added = added_qa_index is not None
+                            if rollback_removed_added:
+                                session.qa_pairs.pop(added_qa_index)
+                                # Restore pre-existing QA evicted because the failed
+                                # refine temporarily occupied a capacity slot, without
+                                # overwriting concurrent additions.
+                                retained_ids = {id(qa) for qa in session.qa_pairs}
+                                missing_pre_qa = [
+                                    qa
+                                    for qa in pre_qa_pairs or ()
+                                    if id(qa) not in retained_ids
+                                ]
+                                if missing_pre_qa:
+                                    session.qa_pairs[:0] = missing_pre_qa
+                                    excess = len(session.qa_pairs) - session.MAX_QA_PAIRS
+                                    if excess > 0:
+                                        del session.qa_pairs[:excess]
+                        if not rollback_removed_added:
+                            deps.error_logger.error(
+                                "_commit_refine rollback did not remove added qa id=%s seq=%d",
+                                added_qa.id,
+                                seq,
+                            )
+                    except Exception as rollback_exc:
+                        deps.error_logger.error(
+                            "_commit_refine rollback failed for id=%s seq=%d: %s",
+                            qa_id,
+                            seq,
+                            rollback_exc,
+                            exc_info=True,
+                        )
                 deps.error_logger.error(
                     "_commit_refine failed for id=%s seq=%d: %s",
                     qa_id,

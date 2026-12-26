@@ -1,7 +1,12 @@
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
-import ApplicationsTable from './ApplicationsTable'
+import { QuickCreatePanel } from '../JobTracker'
+import ApplicationsTable, {
+  getSuggestionGroups,
+  STANDARD_CITY_OPTIONS,
+  STANDARD_POSITION_OPTIONS,
+} from './ApplicationsTable'
 import type { Application } from './types'
 
 function app(overrides: Partial<Application> = {}): Application {
@@ -176,5 +181,125 @@ describe('ApplicationsTable', () => {
     fireEvent.click(screen.getByRole('button', { name: '查看 ByteDance 的 1 场关联复盘' }))
 
     expect(openReviews).toHaveBeenCalledWith(expect.objectContaining({ id: 1 }))
+  })
+
+  it('merges standard and historical suggestions with deterministic exact deduplication', () => {
+    expect(getSuggestionGroups(['Shanghai', ' ', 'Shanghai'], ['Shanghai', ' Beijing ', '', ' Beijing '])).toEqual({
+      standard: ['Shanghai'],
+      history: [' Beijing '],
+    })
+    expect(getSuggestionGroups([], ['Remote', 'Remote', ''])).toEqual({ standard: [], history: ['Remote'] })
+  })
+
+  it('shows standard candidates in the quick-create panel', () => {
+    const draft = {
+      appliedAtInput: '2026-12-26',
+      company: '',
+      city: '',
+      position: '',
+      stage: 'applied' as const,
+    }
+    render(
+      <QuickCreatePanel
+        draft={draft}
+        creating={false}
+        isLight={false}
+        citySuggestions={['Shanghai', 'Guangzhou']}
+        positionSuggestions={['Frontend Engineer', 'Staff Engineer']}
+        onChange={vi.fn()}
+        onCancel={vi.fn()}
+        onSubmit={vi.fn()}
+      />,
+    )
+
+    expect(Array.from(document.querySelectorAll<HTMLOptionElement>('#quick-create-city-suggestions option')).map((option) => option.value)).toEqual(
+      [...STANDARD_CITY_OPTIONS],
+    )
+    expect(Array.from(document.querySelectorAll<HTMLOptionElement>('#quick-create-position-suggestions option')).map((option) => option.value)).toEqual(
+      [...STANDARD_POSITION_OPTIONS, 'Staff Engineer'],
+    )
+  })
+
+  it('keeps saved historical free-text values unchanged when displayed and saved', async () => {
+    const saved = app({ city: 'New Taipei', position: 'Staff Principal Engineer' })
+    const onPatch = vi.fn().mockResolvedValue(true)
+    render(
+      <ApplicationsTable
+        applications={[saved]}
+        citySuggestions={['New Taipei']}
+        positionSuggestions={['Staff Principal Engineer']}
+        offerByAppId={new Map()}
+        onPatch={onPatch}
+        onDelete={vi.fn()}
+        onOpenOffer={vi.fn()}
+        onOpenReviews={vi.fn()}
+        search=""
+        selectedId={saved.id}
+        onSelect={vi.fn()}
+        compactDetailLayout={false}
+      />,
+    )
+
+    expect(screen.getAllByText('New Taipei')).toHaveLength(2)
+    fireEvent.click(screen.getByRole('button', { name: '编辑核心信息' }))
+    const cityInput = screen.getByPlaceholderText('Remote / 上海')
+    const positionInput = document.querySelector<HTMLInputElement>('input[list="application-edit-position-suggestions"]')!
+    expect(cityInput).toHaveValue('New Taipei')
+    expect(positionInput).toHaveValue('Staff Principal Engineer')
+    expect(document.querySelector('#application-edit-city-suggestions optgroup[label="历史记录"]')).toBeInTheDocument()
+
+    fireEvent.change(cityInput, { target: { value: 'New Taipei  ' } })
+    fireEvent.change(positionInput, { target: { value: 'Staff Principal Engineer ' } })
+    fireEvent.click(screen.getAllByRole('button', { name: '保存核心信息' })[0])
+
+    await vi.waitFor(() => expect(onPatch).toHaveBeenCalledWith(saved.id, expect.objectContaining({
+      city: 'New Taipei  ',
+      position: 'Staff Principal Engineer ',
+    })))
+  })
+
+  it('offers city and position suggestions in the core edit form and saves free-text values', async () => {
+    const onPatch = vi.fn().mockResolvedValue(true)
+
+    render(
+      <ApplicationsTable
+        applications={[app()]}
+        citySuggestions={['Shanghai', 'Beijing']}
+        positionSuggestions={['Frontend Engineer', 'Data Scientist']}
+        offerByAppId={new Map()}
+        onPatch={onPatch}
+        onDelete={vi.fn()}
+        onOpenOffer={vi.fn()}
+        onOpenReviews={vi.fn()}
+        search=""
+        selectedId={1}
+        onSelect={vi.fn()}
+        compactDetailLayout={false}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: '编辑核心信息' }))
+
+    const cityInput = screen.getByPlaceholderText('Remote / 上海')
+    const positionInput = document.querySelector<HTMLInputElement>('input[list="application-edit-position-suggestions"]')
+    expect(positionInput).not.toBeNull()
+    const cityOptions = Array.from(
+      document.getElementById(cityInput.getAttribute('list') ?? '')?.querySelectorAll('option') ?? [],
+    ).map((option) => option.getAttribute('value'))
+    const positionOptions = Array.from(
+      document.getElementById(positionInput?.getAttribute('list') ?? '')?.querySelectorAll('option') ?? [],
+    ).map((option) => option.getAttribute('value'))
+
+    expect(cityOptions).toEqual(STANDARD_CITY_OPTIONS)
+    expect(positionOptions).toEqual([...STANDARD_POSITION_OPTIONS, 'Data Scientist'])
+
+    fireEvent.change(cityInput, { target: { value: 'Chengdu' } })
+    fireEvent.change(positionInput!, { target: { value: 'Platform Engineer' } })
+    fireEvent.click(screen.getAllByRole('button', { name: '保存核心信息' })[0])
+
+    await vi.waitFor(() => expect(onPatch).toHaveBeenCalledWith(1, expect.objectContaining({
+      city: 'Chengdu',
+      position: 'Platform Engineer',
+    })))
   })
 })

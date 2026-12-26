@@ -407,6 +407,27 @@ def _format_report(
     out_path.write_text("\n".join(lines), encoding="utf-8")
 
 
+def _write_not_run_report(
+    out_path: Path,
+    effective_preset: str,
+    cases: list[dict[str, Any]],
+    reason: str,
+) -> None:
+    ts = time.strftime("%Y-%m-%d %H:%M", time.localtime())
+    categories = list(dict.fromkeys(str(c["category"]) for c in cases))
+    lines = [
+        f"# Bench Prompt Report - {ts} (style_preset={effective_preset})",
+        "",
+        "- Status: 未运行（缺可用模型）",
+        f"- Preset: {effective_preset}",
+        f"- Categories: {','.join(categories)}",
+        f"- Reason: {reason}",
+        "",
+    ]
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_text("\n".join(lines), encoding="utf-8")
+
+
 def main():
     from core.config import ANSWER_STYLE_PRESET_VALUES, get_config
 
@@ -438,18 +459,23 @@ def main():
     try:
         _disable_ws_broadcast()
 
-        model_filter = {s.strip() for s in args.models.split(",") if s.strip()} or None
-        models = _load_enabled_models(model_filter)
-        if not models:
-            print("没有可用的启用模型（检查 config.json 的 enabled + api_key）", file=sys.stderr)
-            sys.exit(2)
-
         cases = list(BENCH_CASES)
         if args.category:
             cat_filter = {s.strip() for s in args.category.split(",") if s.strip()}
             cases = [c for c in cases if c["category"] in cat_filter]
         if args.cases > 0:
             cases = cases[: args.cases]
+
+        model_filter = {s.strip() for s in args.models.split(",") if s.strip()} or None
+        models = _load_enabled_models(model_filter)
+        if not models:
+            reason = "没有可用的启用模型（检查 config.json 的 enabled + api_key）"
+            print(reason, file=sys.stderr)
+            try:
+                _write_not_run_report(Path(args.out), effective_preset, cases, reason)
+            except Exception as exc:
+                print(f"写入未运行报告失败: {args.out}: {exc}", file=sys.stderr)
+            sys.exit(2)
 
         variants_ran: tuple[str, ...] = ("NEW",) if args.only_new else ("OLD", "NEW")
         prompts_by_variant: dict[str, Callable[[dict[str, Any]], str]] = {

@@ -221,6 +221,7 @@ def drain_commit_queue(
     commit_buffer: dict[int, Callable[[], None]],
     skipped_commit_seqs: set[int],
     next_commit_seq: int,
+    on_error: Optional[Callable[[int, Exception], None]] = None,
 ) -> int:
     while True:
         while next_commit_seq in skipped_commit_seqs:
@@ -229,5 +230,12 @@ def drain_commit_queue(
         apply_fn = commit_buffer.pop(next_commit_seq, None)
         if apply_fn is None:
             return next_commit_seq
-        apply_fn()
+        try:
+            apply_fn()
+        except Exception as exc:
+            if on_error is not None:
+                try:
+                    on_error(next_commit_seq, exc)
+                except Exception:
+                    pass
         next_commit_seq += 1

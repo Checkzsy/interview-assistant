@@ -204,10 +204,10 @@ def _vision_via_http(model_cfg, messages: list[dict]) -> str:
         "max_tokens": 4096,
         "temperature": 0,
     }
-    resp = requests.post(url, headers=headers, json=payload, timeout=(10, 120))
-    if resp.status_code >= 400:
-        raise RuntimeError(f"Vision HTTP {resp.status_code}: {resp.text[:200]}")
-    data = resp.json()
+    with _http_post(url, headers=headers, json=payload, timeout=(10, 120)) as resp:
+        if resp.status_code >= 400:
+            raise RuntimeError(f"Vision HTTP {resp.status_code}: {resp.text[:200]}")
+        data = resp.json()
     return (data.get("choices", [{}])[0].get("message", {}).get("content") or "").strip()
 
 
@@ -529,6 +529,21 @@ def _try_stream_with_model(model_cfg, full_messages, cfg):
         return _stream_via_http(model_cfg, full_messages, cfg, think_params)
 
 
+_http_session_local = threading.local()
+
+
+def _get_http_session() -> requests.Session:
+    session = getattr(_http_session_local, "session", None)
+    if session is None:
+        session = requests.Session()
+        _http_session_local.session = session
+    return session
+
+
+def _http_post(url, **kwargs):
+    return _get_http_session().post(url, **kwargs)
+
+
 def _stream_via_http(model_cfg, full_messages, cfg, think_params):
     base = (model_cfg.api_base_url or "").rstrip("/")
     url = f"{base}/chat/completions"
@@ -549,7 +564,7 @@ def _stream_via_http(model_cfg, full_messages, cfg, think_params):
         payload.update(think_params)
     # timeout=(connect, read): read 是「两次 byte 之间」的间隔上限，
     # 而非整体响应时长，正好适合长流式（避免 60s 总超时硬截断）。
-    response = requests.post(url, headers=headers, json=payload, stream=True, timeout=(10, 90))
+    response = _http_post(url, headers=headers, json=payload, stream=True, timeout=(10, 90))
     return _HTTPStream(response)
 
 

@@ -2,6 +2,10 @@ import { act, render, screen, waitFor, fireEvent, within } from '@testing-librar
 import dayjs from 'dayjs'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import JobTracker from './JobTracker'
+import {
+  STANDARD_CITY_OPTIONS,
+  STANDARD_POSITION_OPTIONS,
+} from './job-tracker/ApplicationsTable'
 import { useInterviewStore } from '@/stores/configStore'
 import { useUiPrefsStore } from '@/stores/uiPrefsStore'
 
@@ -881,7 +885,9 @@ describe('JobTracker', () => {
     fireEvent.change(scoped.getByPlaceholderText('例如 OpenAI'), { target: { value: 'Interview Failed Co' } })
     fireEvent.change(scoped.getByPlaceholderText('例如 Frontend Engineer'), { target: { value: 'Backend Engineer' } })
     fireEvent.change(scoped.getByPlaceholderText('例如 上海 / Remote'), { target: { value: 'Hangzhou' } })
-    fireEvent.change(scoped.getByRole('combobox'), { target: { value: 'interview1_rejected' } })
+    const stageSelect = scoped.getAllByRole('combobox').find((element) => element.tagName === 'SELECT')
+    expect(stageSelect).toBeDefined()
+    fireEvent.change(stageSelect!, { target: { value: 'interview1_rejected' } })
     fireEvent.click(scoped.getByRole('button', { name: '创建记录' }))
 
     await waitFor(() => expect(apiMock.jobTrackerCreateApplication).toHaveBeenCalledWith(expect.objectContaining({
@@ -1209,5 +1215,96 @@ describe('JobTracker', () => {
     fireEvent.click(screen.getByRole('button', { name: '返回列表' }))
 
     expect(await screen.findByRole('button', { name: '查看 Acme 详情' })).toBeInTheDocument()
+  })
+
+  it('merges standard candidates with deduplicated non-empty history suggestions', async () => {
+    apiMock.jobTrackerApplications.mockResolvedValueOnce({
+      items: [
+        applicationRow(1, 'Acme', { city: 'Shanghai', position: 'Frontend Engineer', stage: 'applied' }),
+        applicationRow(2, 'HiddenCo', { city: 'Beijing', position: 'Data Scientist', stage: 'rejected' }),
+        applicationRow(3, 'Acme Two', { city: 'Shanghai', position: 'Frontend Engineer', stage: 'applied' }),
+        applicationRow(4, 'BlankCo', { city: '  ', position: '', stage: 'applied' }),
+      ],
+    })
+    apiMock.jobTrackerListOffers.mockResolvedValue({ items: [] })
+
+    render(<JobTracker />)
+    await waitFor(() => expect(screen.getAllByText('Acme').length).toBeGreaterThan(0))
+
+    fireEvent.change(screen.getByPlaceholderText('搜索公司 / 岗位 / 城市 / 待办'), { target: { value: 'acme' } })
+    fireEvent.click(screen.getByRole('button', { name: '新增记录' }))
+
+    const cityInput = screen.getByPlaceholderText('例如 上海 / Remote')
+    const positionInput = screen.getByPlaceholderText('例如 Frontend Engineer')
+    const cityOptions = Array.from(
+      document.getElementById(cityInput.getAttribute('list') ?? '')?.querySelectorAll('option') ?? [],
+    ).map((option) => option.getAttribute('value'))
+    const positionOptions = Array.from(
+      document.getElementById(positionInput.getAttribute('list') ?? '')?.querySelectorAll('option') ?? [],
+    ).map((option) => option.getAttribute('value'))
+
+    expect(cityOptions).toEqual(STANDARD_CITY_OPTIONS)
+    expect(positionOptions).toEqual([...STANDARD_POSITION_OPTIONS, 'Data Scientist'])
+  })
+
+  it('keeps free-text city and position input when saving a new application', async () => {
+    apiMock.jobTrackerApplications.mockResolvedValueOnce({
+      items: [
+        applicationRow(1, 'Acme', { city: 'Shanghai', position: 'Frontend Engineer', stage: 'applied' }),
+      ],
+    })
+    apiMock.jobTrackerListOffers.mockResolvedValue({ items: [] })
+    apiMock.jobTrackerCreateApplication.mockResolvedValue({
+      ...applicationRow(2, 'NewCo', { city: 'Chengdu', position: 'Platform Engineer' }),
+      applied_at: 1710007200,
+    })
+
+    render(<JobTracker />)
+    await waitFor(() => expect(screen.getAllByText('Acme').length).toBeGreaterThan(0))
+    fireEvent.click(screen.getByRole('button', { name: '新增记录' }))
+
+    fireEvent.change(screen.getByPlaceholderText('例如 OpenAI'), { target: { value: 'NewCo' } })
+    fireEvent.change(screen.getByPlaceholderText('例如 上海 / Remote'), { target: { value: 'Chengdu' } })
+    fireEvent.change(screen.getByPlaceholderText('例如 Frontend Engineer'), { target: { value: 'Platform Engineer' } })
+    fireEvent.click(screen.getByRole('button', { name: '创建记录' }))
+
+    await waitFor(() => expect(apiMock.jobTrackerCreateApplication).toHaveBeenCalledWith(expect.objectContaining({
+      company: 'NewCo',
+      city: 'Chengdu',
+      position: 'Platform Engineer',
+    })))
+  })
+
+  it('still renders standard candidates without blocking creation when there is no history', async () => {
+    apiMock.jobTrackerApplications.mockResolvedValueOnce({ items: [] })
+    apiMock.jobTrackerListOffers.mockResolvedValue({ items: [] })
+    apiMock.jobTrackerCreateApplication.mockResolvedValue({
+      ...applicationRow(1, 'FirstCo', { city: 'Remote', position: 'Engineer' }),
+      applied_at: 1710007200,
+    })
+
+    render(<JobTracker />)
+    await screen.findByText('暂无岗位记录')
+    fireEvent.click(screen.getByRole('button', { name: '新建记录' }))
+
+    const cityInput = screen.getByPlaceholderText('例如 上海 / Remote')
+    const positionInput = screen.getByPlaceholderText('例如 Frontend Engineer')
+    expect(document.getElementById(cityInput.getAttribute('list') ?? '')?.querySelectorAll('option')).toHaveLength(
+      STANDARD_CITY_OPTIONS.length,
+    )
+    expect(document.getElementById(positionInput.getAttribute('list') ?? '')?.querySelectorAll('option')).toHaveLength(
+      STANDARD_POSITION_OPTIONS.length,
+    )
+
+    fireEvent.change(screen.getByPlaceholderText('例如 OpenAI'), { target: { value: 'FirstCo' } })
+    fireEvent.change(cityInput, { target: { value: 'Remote' } })
+    fireEvent.change(positionInput, { target: { value: 'Engineer' } })
+    fireEvent.click(screen.getByRole('button', { name: '创建记录' }))
+
+    await waitFor(() => expect(apiMock.jobTrackerCreateApplication).toHaveBeenCalledWith(expect.objectContaining({
+      company: 'FirstCo',
+      city: 'Remote',
+      position: 'Engineer',
+    })))
   })
 })

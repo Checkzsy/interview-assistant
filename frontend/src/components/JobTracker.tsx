@@ -24,7 +24,11 @@ import {
 import { api } from '@/lib/api'
 import { useInterviewStore } from '@/stores/configStore'
 import { useUiPrefsStore } from '@/stores/uiPrefsStore'
-import ApplicationsTable from './job-tracker/ApplicationsTable'
+import ApplicationsTable, {
+  getSuggestionGroups,
+  STANDARD_CITY_OPTIONS,
+  STANDARD_POSITION_OPTIONS,
+} from './job-tracker/ApplicationsTable'
 import ApplicationReviewsModal from './job-tracker/ApplicationReviewsModal'
 
 const KanbanBoard = lazy(() => import('./job-tracker/KanbanBoard'))
@@ -358,6 +362,17 @@ export default function JobTracker() {
     () => applications.filter((app) => matchesFocusFilter(app, focusFilter, offerByAppId, dueSoonCutoff)),
     [applications, dueSoonCutoff, focusFilter, offerByAppId],
   )
+  const applicationSuggestions = useMemo(() => {
+    const cities = new Set<string>()
+    const positions = new Set<string>()
+    for (const app of applications) {
+      const city = app.city.trim()
+      if (city) cities.add(city)
+      const position = app.position.trim()
+      if (position) positions.add(position)
+    }
+    return { cities: Array.from(cities), positions: Array.from(positions) }
+  }, [applications])
 
   const createApplication = useCallback(async () => {
     const company = createDraft.company.trim()
@@ -809,6 +824,8 @@ export default function JobTracker() {
               draft={createDraft}
               creating={creating}
               isLight={isLight}
+              citySuggestions={applicationSuggestions.cities}
+              positionSuggestions={applicationSuggestions.positions}
               onChange={setCreateDraft}
               onCancel={() => {
                 setComposerOpen(false)
@@ -882,6 +899,8 @@ export default function JobTracker() {
         ) : view === 'table' ? (
           <ApplicationsTable
             applications={filteredApplications}
+            citySuggestions={applicationSuggestions.cities}
+            positionSuggestions={applicationSuggestions.positions}
             offerByAppId={offerByAppId}
             onPatch={onPatch}
             onDelete={onDelete}
@@ -1151,10 +1170,12 @@ function FocusArrivalBanner({
   )
 }
 
-function QuickCreatePanel({
+export function QuickCreatePanel({
   draft,
   creating,
   isLight,
+  citySuggestions,
+  positionSuggestions,
   onChange,
   onCancel,
   onSubmit,
@@ -1162,6 +1183,8 @@ function QuickCreatePanel({
   draft: CreateApplicationDraft
   creating: boolean
   isLight: boolean
+  citySuggestions: string[]
+  positionSuggestions: string[]
   onChange: (draft: CreateApplicationDraft) => void
   onCancel: () => void
   onSubmit: () => void
@@ -1169,6 +1192,24 @@ function QuickCreatePanel({
   const inputClass = `rounded-xl border px-3 py-2 text-xs text-text-primary outline-none focus:border-accent-blue/40 focus:ring-2 focus:ring-accent-blue/20 transition-all shadow-sm ${
     isLight ? 'border-bg-hover bg-white hover:border-gray-300' : 'border-white/[0.08] bg-black/25 hover:border-white/15'
   }`
+  const cityGroups = getSuggestionGroups(STANDARD_CITY_OPTIONS, citySuggestions)
+  const positionGroups = getSuggestionGroups(STANDARD_POSITION_OPTIONS, positionSuggestions)
+  const renderSuggestionOptions = (groups: ReturnType<typeof getSuggestionGroups>) => (
+    <>
+      <optgroup label="标准选项">
+        {groups.standard.map((value) => (
+          <option key={`standard-${value}`} value={value} />
+        ))}
+      </optgroup>
+      {groups.history.length > 0 ? (
+        <optgroup label="历史记录">
+          {groups.history.map((value) => (
+            <option key={`history-${value}`} value={value} />
+          ))}
+        </optgroup>
+      ) : null}
+    </>
+  )
 
   return (
     <section
@@ -1225,20 +1266,28 @@ function QuickCreatePanel({
         <label className="flex flex-col gap-1.5 text-xs text-text-secondary">
           城市
           <input
+            list="quick-create-city-suggestions"
             value={draft.city}
             onChange={(e) => onChange({ ...draft, city: e.target.value })}
             placeholder="例如 上海 / Remote"
             className={inputClass}
           />
+          <datalist id="quick-create-city-suggestions">
+            {renderSuggestionOptions(cityGroups)}
+          </datalist>
         </label>
         <label className="flex flex-col gap-1.5 text-xs text-text-secondary">
           岗位名称
           <input
+            list="quick-create-position-suggestions"
             value={draft.position}
             onChange={(e) => onChange({ ...draft, position: e.target.value })}
             placeholder="例如 Frontend Engineer"
             className={inputClass}
           />
+          <datalist id="quick-create-position-suggestions">
+            {renderSuggestionOptions(positionGroups)}
+          </datalist>
         </label>
         <label className="flex flex-col gap-1.5 text-xs text-text-secondary">
           阶段

@@ -3,6 +3,7 @@ import type { RootState } from './rootState'
 import type { InitPayload, QAPair, QAStatus } from './types'
 
 const CHUNK_THROTTLE_MS = 50
+const MAX_QA_PAIRS = 200
 const MAX_TRANSCRIPTIONS = 200
 const MAX_CANDIDATE_TRANSCRIPTIONS = 200
 const MAX_TRANSLATIONS = 100
@@ -13,6 +14,41 @@ let _candidateSegmentIds: Array<string | null> = []
 
 function takeTail<T>(items: T[], maxItems: number): T[] {
   return items.length > maxItems ? items.slice(-maxItems) : items
+}
+
+function capQaPairs(
+  qaPairs: QAPair[],
+  streamingIds: string[],
+  currentStreamingId: string | null,
+): Pick<RootState, 'qaPairs' | 'streamingIds' | 'currentStreamingId'> {
+  const streamingIdSet = new Set(streamingIds)
+  const activeIds = new Set<string>()
+  for (const qa of qaPairs) {
+    if (qa.status === 'streaming' || streamingIdSet.has(qa.id)) activeIds.add(qa.id)
+  }
+  let completedToKeep = Math.max(0, MAX_QA_PAIRS - activeIds.size)
+  const keep = new Array<boolean>(qaPairs.length).fill(false)
+  for (let i = qaPairs.length - 1; i >= 0; i -= 1) {
+    if (activeIds.has(qaPairs[i].id)) {
+      keep[i] = true
+    } else if (completedToKeep > 0) {
+      keep[i] = true
+      completedToKeep -= 1
+    }
+  }
+  const cappedPairs = qaPairs.length > MAX_QA_PAIRS || activeIds.size > 0
+    ? qaPairs.filter((_, index) => keep[index])
+    : qaPairs
+  const retainedIds = new Set(cappedPairs.map((qa) => qa.id))
+  const cappedStreamingIds = Array.from(new Set(streamingIds)).filter((id) => retainedIds.has(id))
+  const cappedCurrent = currentStreamingId && activeIds.has(currentStreamingId)
+    ? currentStreamingId
+    : cappedStreamingIds.length > 0 ? cappedStreamingIds[cappedStreamingIds.length - 1] : null
+  return {
+    qaPairs: cappedPairs,
+    streamingIds: cappedStreamingIds,
+    currentStreamingId: cappedCurrent,
+  }
 }
 
 function removeOldestTail(map: Record<number, string>, maxEntries: number): Record<number, string> {
@@ -182,17 +218,11 @@ export const createInterviewSlice: StateCreator<RootState, [], [], InterviewSlic
       const existing = s.qaPairs.find((qa) => qa.id === id)
       if (existing) {
         if (existing.status !== 'streaming') {
-          return {
-            currentStreamingId: s.currentStreamingId,
-            streamingIds: s.streamingIds,
-            qaPairs: s.qaPairs,
-          }
+          return capQaPairs(s.qaPairs, s.streamingIds, s.currentStreamingId)
         }
         const streamingIds = s.streamingIds.includes(id) ? s.streamingIds : [...s.streamingIds, id]
-        return {
-          currentStreamingId: id,
-          streamingIds,
-          qaPairs: s.qaPairs.map((qa) =>
+        return capQaPairs(
+          s.qaPairs.map((qa) =>
             qa.id === id
               ? {
                   ...qa,
@@ -202,26 +232,25 @@ export const createInterviewSlice: StateCreator<RootState, [], [], InterviewSlic
                 }
               : qa,
           ),
-        }
+          streamingIds,
+          id,
+        )
       }
-      return {
-        currentStreamingId: id,
-        streamingIds: [...s.streamingIds, id],
-        qaPairs: [
-          ...s.qaPairs,
-          {
-            id,
-            question,
-            answer: '',
-            thinkContent: '',
-            isThinking: false,
-            timestamp: Date.now() / 1000,
-            questionSource: meta?.source,
-            modelLabel: meta?.modelName,
-            status: 'streaming' as QAStatus,
-          },
-        ],
-      }
+      const streamingIds = [...s.streamingIds, id]
+      return capQaPairs([
+        ...s.qaPairs,
+        {
+          id,
+          question,
+          answer: '',
+          thinkContent: '',
+          isThinking: false,
+          timestamp: Date.now() / 1000,
+          questionSource: meta?.source,
+          modelLabel: meta?.modelName,
+          status: 'streaming' as QAStatus,
+        },
+      ], streamingIds, id)
     }),
 
   appendThinkChunk: (id, chunk) => {
@@ -274,11 +303,7 @@ export const createInterviewSlice: StateCreator<RootState, [], [], InterviewSlic
               status: 'done' as QAStatus,
             },
           ]
-      return {
-        currentStreamingId: next.length ? next[next.length - 1] : null,
-        streamingIds: next,
-        qaPairs,
-      }
+      return capQaPairs(qaPairs, next, next.length ? next[next.length - 1] : null)
     })
   },
 
@@ -286,13 +311,13 @@ export const createInterviewSlice: StateCreator<RootState, [], [], InterviewSlic
     _chunkBuffer.delete(id)
     set((s) => {
       const next = s.streamingIds.filter((x) => x !== id)
-      return {
-        currentStreamingId: next.length ? next[next.length - 1] : null,
-        streamingIds: next,
-        qaPairs: s.qaPairs.map((qa) =>
+      return capQaPairs(
+        s.qaPairs.map((qa) =>
           qa.id === id ? { ...qa, isThinking: false, status: 'cancelled' as QAStatus } : qa,
         ),
-      }
+        next,
+        next.length ? next[next.length - 1] : null,
+      )
     })
   },
 
@@ -300,15 +325,15 @@ export const createInterviewSlice: StateCreator<RootState, [], [], InterviewSlic
     _chunkBuffer.delete(id)
     set((s) => {
       const next = s.streamingIds.filter((x) => x !== id)
-      return {
-        currentStreamingId: next.length ? next[next.length - 1] : null,
-        streamingIds: next,
-        qaPairs: s.qaPairs.map((qa) =>
+      return capQaPairs(
+        s.qaPairs.map((qa) =>
           qa.id === id
             ? { ...qa, isThinking: false, status: 'error' as QAStatus, errorMessage: message }
             : qa,
         ),
-      }
+        next,
+        next.length ? next[next.length - 1] : null,
+      )
     })
   },
 
@@ -377,20 +402,23 @@ export const createInterviewSlice: StateCreator<RootState, [], [], InterviewSlic
         status: 'streaming',
       })
     }
-    const qaPairs = [
-      ...baseQaPairs.filter((qa) => !seenStreamingIds.has(qa.id)),
-      ...hydratedStreaming,
-    ]
     const streamingIds = hydratedStreaming.map((qa) => qa.id)
-    const currentStreamingId = streamingIds.length > 0 ? streamingIds[streamingIds.length - 1] : null
+    const capped = capQaPairs(
+      [
+        ...baseQaPairs.filter((qa) => !seenStreamingIds.has(qa.id)),
+        ...hydratedStreaming,
+      ],
+      streamingIds,
+      streamingIds.length > 0 ? streamingIds[streamingIds.length - 1] : null,
+    )
     set({
       transcriptions: takeTail(data.transcriptions ?? [], MAX_TRANSCRIPTIONS),
       translations: {},
       translationErrors: [],
       candidateTranscriptions: restoredCandidateTranscriptions,
-      qaPairs,
-      currentStreamingId,
-      streamingIds,
+      qaPairs: capped.qaPairs,
+      currentStreamingId: capped.currentStreamingId,
+      streamingIds: capped.streamingIds,
       isRecording: data.is_recording ?? false,
       isPaused: data.is_paused ?? false,
       sttLoaded: data.stt_loaded ?? false,

@@ -594,16 +594,17 @@ def test_whisper_language_selects_distinct_cached_instance(monkeypatch):
     monkeypatch.setattr(stt_factory, "_whisper_engines", {})
 
     old_auto = stt_factory.get_stt_engine(provider="whisper", model_size="base", language="auto")
-    cfg.whisper_language = "zh"
-    stt_factory.set_whisper_language("zh")
+    old_zh = stt_factory.get_stt_engine(provider="whisper", model_size="base", language="zh")
 
     explicit_auto = stt_factory.get_stt_engine(provider="whisper", model_size="base", language="auto")
     explicit_zh = stt_factory.get_stt_engine(provider="whisper", model_size="base", language="zh")
 
-    assert explicit_zh is not old_auto
-    assert explicit_zh.language == "zh"
+    assert old_zh is not old_auto
+    assert old_zh.language == "zh"
     assert explicit_auto is old_auto
     assert explicit_auto.language == "auto"
+    assert explicit_zh is old_zh
+    assert old_auto.language == "auto"
 
 
 def test_whisper_engine_cache_reuses_same_asr_and_splits_different_asr(monkeypatch):

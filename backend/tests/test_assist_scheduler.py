@@ -4,6 +4,8 @@ from pathlib import Path
 from types import SimpleNamespace
 import sys
 
+import pytest
+
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
@@ -148,6 +150,103 @@ def test_drain_commit_queue_skips_then_drains_in_order():
     assert next_seq == 3
     assert commit_buffer == {}
     assert skipped_commit_seqs == set()
+
+
+def test_drain_commit_queue_isolates_callback_error_and_continues():
+    committed: list[str] = []
+    errors: list[tuple[int, str]] = []
+
+    def fail():
+        raise RuntimeError("commit failed")
+
+    commit_buffer = {
+        1: lambda: committed.append("seq1"),
+        2: fail,
+        3: lambda: committed.append("seq3"),
+    }
+    skipped_commit_seqs = {0}
+
+    next_seq = scheduler.drain_commit_queue(
+        commit_buffer,
+        skipped_commit_seqs,
+        next_commit_seq=0,
+        on_error=lambda seq, exc: errors.append((seq, str(exc))),
+    )
+
+    assert committed == ["seq1", "seq3"]
+    assert errors == [(2, "commit failed")]
+    assert next_seq == 4
+    assert commit_buffer == {}
+    assert skipped_commit_seqs == set()
+
+
+def test_drain_commit_queue_isolates_on_error_failure():
+    committed: list[str] = []
+
+    def fail():
+        raise ValueError("callback failed")
+
+    def fail_on_error(_seq, _exc):
+        raise RuntimeError("handler failed")
+
+    commit_buffer = {
+        0: fail,
+        1: lambda: committed.append("seq1"),
+    }
+
+    next_seq = scheduler.drain_commit_queue(
+        commit_buffer,
+        set(),
+        next_commit_seq=0,
+        on_error=fail_on_error,
+    )
+
+    assert committed == ["seq1"]
+    assert next_seq == 2
+    assert commit_buffer == {}
+
+
+def test_drain_commit_queue_swallows_callback_error_without_handler():
+    committed: list[str] = []
+
+    def fail():
+        raise RuntimeError("commit failed")
+
+    commit_buffer = {
+        0: fail,
+        1: lambda: committed.append("seq1"),
+    }
+
+    next_seq = scheduler.drain_commit_queue(commit_buffer, set(), next_commit_seq=0)
+
+    assert committed == ["seq1"]
+    assert next_seq == 2
+    assert commit_buffer == {}
+
+
+def test_drain_commit_queue_propagates_base_exception():
+    committed: list[str] = []
+    errors: list[tuple[int, BaseException]] = []
+
+    def abort():
+        raise KeyboardInterrupt()
+
+    commit_buffer = {
+        0: abort,
+        1: lambda: committed.append("seq1"),
+    }
+
+    with pytest.raises(KeyboardInterrupt):
+        scheduler.drain_commit_queue(
+            commit_buffer,
+            set(),
+            next_commit_seq=0,
+            on_error=lambda seq, exc: errors.append((seq, exc)),
+        )
+
+    assert committed == []
+    assert errors == []
+    assert list(commit_buffer) == [1]
 
 
 def test_pick_model_index_respects_priority_and_vision():

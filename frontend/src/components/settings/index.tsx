@@ -10,8 +10,8 @@ import {
 import { useUiSettings } from '@/stores/hooks'
 import { INPUT_FIELD_STYLE, SettingsSearchContext } from './shared'
 import ConfirmDialog from '@/components/common/ConfirmDialog'
-import PreferencesTab from './PreferencesTab'
 
+const PreferencesTab = lazy(() => import('./PreferencesTab'))
 const SpeechTab = lazy(() => import('./SpeechTab'))
 const ModelsTab = lazy(() => import('./ModelsTab'))
 

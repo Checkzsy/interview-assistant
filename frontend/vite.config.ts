@@ -10,6 +10,10 @@ function manualChunks(id: string) {
     return 'react-vendor'
   }
 
+  if (id.includes('/react-dom/') || id.includes('/scheduler/')) {
+    return 'react-vendor'
+  }
+
   if (
     id.includes('react-syntax-highlighter')
     || id.includes('/refractor/')

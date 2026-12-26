@@ -29,7 +29,6 @@ from .engines import (
 
 from .factory import (
     get_stt_engine,
-    set_whisper_language,
     transcribe_with_fallback,
 )
 
@@ -53,6 +52,5 @@ __all__ = [
     "DoubaoSTT",
     "GenericHTTPSTT",
     "get_stt_engine",
-    "set_whisper_language",
     "transcribe_with_fallback",
 ]

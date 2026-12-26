@@ -1161,21 +1161,6 @@ def purge_unused_whisper_engines():
     return reconcile_preparation(cfg_getter=None)
 
 
-def set_whisper_language(language: str) -> None:
-    global _engine
-    from core.config import get_config
-    lang = (language or "auto").strip() or "auto"
-    with _whisper_lifecycle_lock:
-        cfg = get_config()
-        with _engine_lock:
-            model_size = getattr(_engine, "model_size", None) or cfg.whisper_model or "base"
-        key = (model_size, lang)
-        engine, gate = _get_or_create_whisper_engine_locked(key, cfg)
-        if engine is not None and engine is not _RETIRED_WHISPER_ENGINE:
-            with _engine_lock:
-                _engine = engine
-
-
 class WhisperInferenceBusy(RuntimeError):
     pass
 

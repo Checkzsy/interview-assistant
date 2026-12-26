@@ -6,10 +6,13 @@
 //  - 正常/更新退出先关 stdin 等真实退出，不再 POST /api/stop
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
 const fs = require('node:fs');
 const path = require('node:path');
 const {
   createStartupReveal,
+  createOverlayPrewarmRelease,
+  OVERLAY_PREWARM_IDLE_MS,
   STARTUP_REVEAL_TIMEOUT_MS,
   WINDOWS_REVEAL_DELAY_MS,
   MAIN_WINDOW_UNAVAILABLE_REASON,
@@ -40,6 +43,10 @@ function extractBracedBody(source, marker) {
   }
   throw new Error(`${marker} 函数体括号不匹配`);
 }
+
+// Wiring guards below stay source-based: Electron's main module is not loadable in
+// node:test without changing production seams. Keep each guard focused on ordering,
+// ownership, and call-site wiring; helper state behavior is exercised below.
 
 test('all occupied candidate ports fails startup instead of guessing a free port', () => {
   const body = extractBracedBody(MAIN_SOURCE, 'app.whenReady().then(async () => {');
@@ -203,6 +210,229 @@ test('startup reveal timeout dismisses splash and resets state if ready-to-show 
   }
 });
 
+function createPrewarmHarness() {
+  const timers = new Map();
+  let nextTimerId = 1;
+  let currentWindow = null;
+  const makeWindow = () => {
+    const state = { destroyed: false, visible: false, destroyCalls: 0 };
+    const win = new EventEmitter();
+    win.webContents = new EventEmitter();
+    win.state = state;
+    win.isDestroyed = () => state.destroyed;
+    win.isVisible = () => state.visible;
+    win.destroy = () => {
+      state.destroyed = true;
+      state.destroyCalls++;
+      win.emit('closed');
+    };
+    return win;
+  };
+  const release = createOverlayPrewarmRelease({
+    getWindow: () => currentWindow,
+    setTimer: (fn, ms) => {
+      const id = nextTimerId++;
+      timers.set(id, { fn, ms });
+      return id;
+    },
+    clearTimer: (id) => timers.delete(id),
+    onDestroy: (target) => {
+      if (currentWindow === target) currentWindow = null;
+    },
+  });
+  const fireTimer = () => {
+    const entry = [...timers.entries()][0];
+    assert.ok(entry, 'expected a prewarm idle timer');
+    timers.delete(entry[0]);
+    entry[1].fn();
+  };
+  return {
+    timers,
+    makeWindow,
+    release,
+    fireTimer,
+    get current() { return currentWindow; },
+    set current(win) { currentWindow = win; },
+  };
+}
+
+test('overlay prewarm release destroys only the hidden current window at idle expiry', () => {
+  const h = createPrewarmHarness();
+  const win = h.makeWindow();
+  const lease = h.release.createLease();
+  h.current = win;
+
+  assert.equal(h.release.attach(win, lease), true);
+  assert.equal(h.release.schedule(win, lease), true);
+  assert.equal(h.timers.size, 1);
+  const timer = [...h.timers.values()][0];
+  assert.equal(timer.ms, OVERLAY_PREWARM_IDLE_MS);
+  h.fireTimer();
+
+  assert.equal(win.state.destroyCalls, 1);
+  assert.equal(win.state.destroyed, true);
+  assert.equal(h.current, null);
+  assert.equal(h.release.isActive(lease), false);
+});
+
+test('overlay prewarm ready/load/show event sequence cancels lease and late load cannot rearm', () => {
+  const h = createPrewarmHarness();
+  const win = h.makeWindow();
+  const lease = h.release.createLease();
+  h.current = win;
+
+  assert.equal(h.release.attach(win, lease), true);
+  win.emit('ready-to-show');
+  assert.equal(h.timers.size, 1);
+  const firstTimerId = [...h.timers.keys()][0];
+  win.webContents.emit('did-finish-load');
+  assert.equal(h.timers.size, 1);
+  const secondTimerId = [...h.timers.keys()][0];
+  assert.notEqual(secondTimerId, firstTimerId, 'did-finish-load must reset the hidden prewarm idle timer');
+
+  win.state.visible = true;
+  win.emit('show');
+  assert.equal(h.timers.size, 0);
+  assert.equal(h.release.isActive(lease), false);
+  win.webContents.emit('did-finish-load');
+  win.emit('show');
+  assert.equal(h.timers.size, 0);
+  assert.equal(win.state.destroyCalls, 0);
+});
+
+test('overlay prewarm cancellation before ready blocks late ready and load rearm', () => {
+  const h = createPrewarmHarness();
+  const win = h.makeWindow();
+  const lease = h.release.createLease();
+  h.current = win;
+
+  assert.equal(h.release.attach(win, lease), true);
+  win.emit('ready-to-show');
+  assert.equal(h.timers.size, 1);
+  h.release.cancel();
+  assert.equal(h.timers.size, 0);
+  win.webContents.emit('did-finish-load');
+  assert.equal(h.timers.size, 0);
+  assert.equal(h.release.isActive(lease), false);
+  assert.equal(win.state.destroyCalls, 0);
+});
+
+test('ordinary hidden overlay is never scheduled for prewarm release', () => {
+  const h = createPrewarmHarness();
+  const userWindow = h.makeWindow();
+  h.current = userWindow;
+
+  userWindow.emit('ready-to-show');
+  userWindow.webContents.emit('did-finish-load');
+  userWindow.emit('show');
+  assert.equal(h.timers.size, 0);
+  assert.equal(userWindow.state.destroyCalls, 0);
+  assert.equal(h.release.schedule(userWindow, h.release.createLease()), false, 'an unattached lease must not adopt a user window');
+  assert.equal(h.timers.size, 0);
+
+  const createStart = MAIN_SOURCE.indexOf('function createOverlayWindow(');
+  const createEnd = MAIN_SOURCE.indexOf('\nfunction sendOverlayState', createStart);
+  assert.ok(createStart !== -1 && createEnd > createStart);
+  const createBody = MAIN_SOURCE.slice(createStart, createEnd);
+  assert.ok(createBody.includes('if (prewarmLease) overlayPrewarmRelease.attach(win, prewarmLease)'));
+  assert.ok(!createBody.includes('overlayPrewarmRelease.schedule('), 'createOverlayWindow must not schedule non-prewarm windows');
+});
+
+test('overlay prewarm lease is single owner and cannot adopt a user window', () => {
+  const h = createPrewarmHarness();
+  const prewarmed = h.makeWindow();
+  const userWindow = h.makeWindow();
+  const lease = h.release.createLease();
+  h.current = prewarmed;
+
+  assert.equal(h.release.attach(prewarmed, lease), true);
+  assert.equal(h.release.schedule(prewarmed, lease), true);
+  assert.equal(h.timers.size, 1);
+  assert.equal(h.release.schedule(userWindow, lease), false);
+  assert.equal(h.release.attach(userWindow, lease), false);
+  h.release.cancel(lease);
+  assert.equal(h.timers.size, 0);
+  assert.equal(h.release.schedule(userWindow, lease), false);
+
+  h.current = userWindow;
+  userWindow.emit('ready-to-show');
+  userWindow.webContents.emit('did-finish-load');
+  assert.equal(h.timers.size, 0);
+  assert.equal(userWindow.state.destroyCalls, 0);
+});
+
+test('stale prewarm window events cannot cancel or rearm a replacement timer', () => {
+  const h = createPrewarmHarness();
+  const oldWindow = h.makeWindow();
+  const oldLease = h.release.createLease();
+  h.current = oldWindow;
+  assert.equal(h.release.attach(oldWindow, oldLease), true);
+  oldWindow.emit('ready-to-show');
+  assert.equal(h.timers.size, 1);
+  const oldTimer = [...h.timers.values()][0];
+
+  const freshWindow = h.makeWindow();
+  const freshLease = h.release.createLease();
+  assert.equal(h.release.isActive(oldLease), false, 'creating a new lease must revoke older leases');
+  h.current = freshWindow;
+  assert.equal(h.release.attach(freshWindow, freshLease), true);
+  freshWindow.emit('ready-to-show');
+  assert.equal(h.timers.size, 1);
+
+  oldWindow.webContents.emit('did-finish-load');
+  oldWindow.emit('show');
+  oldWindow.emit('closed');
+  oldTimer.fn();
+  assert.equal(h.current, freshWindow);
+  assert.equal(h.timers.size, 1);
+  assert.equal(freshWindow.state.destroyCalls, 0);
+  h.fireTimer();
+  assert.equal(freshWindow.state.destroyCalls, 1);
+  assert.equal(oldWindow.state.destroyCalls, 0);
+});
+
+test('overlay prewarm release dispose clears app-exit timer and revokes leases', () => {
+  const h = createPrewarmHarness();
+  const win = h.makeWindow();
+  const lease = h.release.createLease();
+  h.current = win;
+
+  assert.equal(h.release.attach(win, lease), true);
+  assert.equal(h.release.schedule(win, lease), true);
+  assert.equal(h.timers.size, 1);
+  h.release.dispose();
+  assert.equal(h.timers.size, 0);
+  assert.equal(h.release.schedule(win, lease), false);
+});
+
+test('overlay prewarm release leaves a later on-demand window unscheduled', () => {
+  const h = createPrewarmHarness();
+  const prewarmed = h.makeWindow();
+  const lease = h.release.createLease();
+  h.current = prewarmed;
+  assert.equal(h.release.attach(prewarmed, lease), true);
+  assert.equal(h.release.schedule(prewarmed, lease), true);
+  h.fireTimer();
+  assert.equal(prewarmed.state.destroyed, true);
+  assert.equal(h.current, null);
+  assert.equal(h.timers.size, 0);
+
+  const userWindow = h.makeWindow();
+  h.current = userWindow;
+  userWindow.emit('ready-to-show');
+  userWindow.webContents.emit('did-finish-load');
+  userWindow.emit('show');
+  assert.equal(h.timers.size, 0);
+  assert.equal(userWindow.state.destroyCalls, 0);
+
+  const nextPrewarm = h.makeWindow();
+  h.current = nextPrewarm;
+  const nextLease = h.release.createLease();
+  assert.equal(h.release.attach(nextPrewarm, nextLease), true);
+  assert.equal(h.release.schedule(nextPrewarm, nextLease), true);
+  assert.equal(h.timers.size, 1);
+});
+
 test('startup reveal completes on first paint for non-Windows and delayed Windows paths', () => {
   const nonWindows = createRevealHarness({ isWindows: false });
   nonWindows.controller.arm();
@@ -293,63 +523,82 @@ test('startup window lifecycle does not quit while main window is pending', () =
   assert.match(closeHandler, /preventDefault\(\)/, '拦截必须通过 preventDefault 实现');
 });
 
-test('createStartupWindow guards ready-to-show/close and loads inline html', () => {
-  const body = extractBracedBody(MAIN_SOURCE, 'function createStartupWindow()');
+test('actual startup window handlers enforce close, quit, and destroyed-window guards', () => {
+  const vm = require('node:vm');
+  const created = [];
+  const events = [];
+  class FakeBrowserWindow extends EventEmitter {
+    constructor(options) {
+      super();
+      this.options = options;
+      this.destroyed = false;
+      this.webContents = new EventEmitter();
+      created.push(this);
+    }
 
-  assert.match(body, /isDestroyed\(\)/, '创建前必须防重复创建');
-  assert.match(body, /once\('ready-to-show'/, '占位窗口必须等首帧就绪再显示');
-  assert.match(body, /show\(\)/, '占位窗口必须真正显示');
-  assert.match(body, /nodeIntegration: false/, '占位窗口必须关闭 node 集成');
-  assert.match(body, /data:text\/html/, '占位页面必须内联');
-});
-
-test('closeStartupWindow is idempotent and marks the window before closing', () => {
-  const body = extractBracedBody(MAIN_SOURCE, 'function closeStartupWindow()');
-
-  assert.match(body, /isDestroyed\(\)/, '重复关闭必须安全返回');
-  assert.match(body, /_closing = true/, '关闭前必须标记 _closing');
-  assert.match(body, /startupWindow = null/, '关闭后必须清引用');
-});
-
-test('simulated startup window never blocks quit or drops user-initiated close', () => {
-  // 用假窗口模拟真实事件序列：默认 close 被拦截（startupInProgress），closeStartupWindow 放行。
-  const closed = [];
-  const fakeWindow = {
-    isDestroyed: () => false,
-    _closing: false,
-    listeners: {},
-    once(ev, fn) { this.listeners[ev] = fn; },
-    on(ev, fn) { this.listeners[ev] = fn; },
-    show() { closed.push('show'); },
-    loadURL: async () => {},
+    isDestroyed() { return this.destroyed; }
+    show() { events.push('show'); }
+    loadURL(url) { this.url = url; return Promise.resolve(); }
     close() {
-      if (this._closing) { closed.push('closed'); this.listeners.closed?.(); }
-      else this.listeners.close?.({ preventDefault: () => closed.push('preventDefault') });
-    },
-  };
-  let startupInProgress = true;
-
-  // 注册与 main.js 相同的 close 拦截逻辑：启动中且非主动关闭时 preventDefault。
-  fakeWindow.on('close', (e) => {
-    if (startupInProgress && !fakeWindow._closing) e.preventDefault();
+      let prevented = false;
+      this.emit('close', { preventDefault: () => { prevented = true; events.push('preventDefault'); } });
+      if (!prevented) {
+        this.destroyed = true;
+        events.push('closed');
+        this.emit('closed');
+      }
+    }
+  }
+  const startupBodies = [
+    extractBracedBody(MAIN_SOURCE, 'function createStartupWindow()'),
+    extractBracedBody(MAIN_SOURCE, 'function closeStartupWindow()'),
+  ];
+  const context = vm.createContext({
+    APP_DISPLAY_NAME: 'Peanuts DS',
+    BrowserWindow: FakeBrowserWindow,
+    encodeURIComponent,
   });
+  const { createStartupWindow, closeStartupWindow, getStartupWindow, setStartupState } = vm.runInContext(
+    `(() => {\nlet startupWindow = null; let startupInProgress = true; let isQuitting = false;\nfunction createStartupWindow() ${startupBodies[0]}\nfunction closeStartupWindow() ${startupBodies[1]}\nreturn { createStartupWindow, closeStartupWindow, getStartupWindow: () => startupWindow, setStartupState: (next) => { startupInProgress = next.startupInProgress; isQuitting = next.isQuitting; } };\n})()`,
+    context,
+  );
 
-  // 1) 启动中用户误触关闭：close 事件被拦截（对应 main.js close handler 的 preventDefault）。
-  fakeWindow.close();
-  assert.deepEqual(closed, ['preventDefault'], '启动中必须拦截用户关闭');
+  const startupWindow = createStartupWindow();
+  assert.equal(createStartupWindow(), startupWindow, '已有未销毁启动窗口时必须复用');
+  assert.equal(created.length, 1, '启动窗口不得重复创建');
+  assert.equal(startupWindow.options.show, false, '启动窗口必须先以隐藏状态创建');
+  assert.equal(startupWindow.options.webPreferences.nodeIntegration, false, '启动窗口必须关闭 node 集成');
+  assert.equal(startupWindow.options.webPreferences.contextIsolation, true);
+  assert.match(startupWindow.url, /^data:text\/html;charset=utf-8,/);
+  startupWindow.emit('ready-to-show');
+  startupWindow.emit('ready-to-show');
+  assert.deepEqual(events, ['show'], '首帧就绪后只显示一次启动窗口');
 
-  // 2) 主窗就绪后按 main.js 顺序：show 主窗 -> 关占位窗（_closing 放行 -> closed 清引用）。
-  fakeWindow.show();
-  startupInProgress = false;
-  fakeWindow._closing = true;
-  fakeWindow.close();
-  assert.deepEqual(closed, ['preventDefault', 'show', 'closed'], '放行后 close 必须真实触发 closed');
+  startupWindow.close();
+  assert.deepEqual(events, ['show', 'preventDefault'], '启动中必须拦截用户关闭');
+  closeStartupWindow();
+  closeStartupWindow();
+  assert.deepEqual(events, ['show', 'preventDefault', 'closed'], '主动关闭必须放行 close 且重复关闭安全');
+  assert.equal(getStartupWindow(), null, 'closed 后必须清理启动窗口引用');
 
-  // 3) failStartup 路径再关一次也安全（幂等）：isDestroyed 才会跳过。
-  fakeWindow._closing = true;
-  fakeWindow.close();
-  assert.deepEqual(closed, ['preventDefault', 'show', 'closed', 'closed'], 'closeStartupWindow 必须幂等');
-  assert.ok(startupInProgress === false, '状态收敛后不再拦截 close');
+  setStartupState({ startupInProgress: true, isQuitting: true });
+  const quitWindow = createStartupWindow();
+  quitWindow.close();
+  assert.equal(getStartupWindow(), null, '主动退出时必须放行启动窗口关闭');
+
+  setStartupState({ startupInProgress: false, isQuitting: false });
+  const readyWindow = createStartupWindow();
+  readyWindow.close();
+  assert.equal(getStartupWindow(), null, '启动完成后必须允许用户关闭窗口');
+
+  setStartupState({ startupInProgress: true, isQuitting: false });
+  const destroyedWindow = createStartupWindow();
+  destroyedWindow.destroyed = true;
+  const eventCount = events.length;
+  closeStartupWindow();
+  assert.equal(events.length, eventCount, '已销毁但仍被引用的启动窗口不得再次 close');
+  assert.equal(getStartupWindow(), null, '销毁路径必须清理启动窗口引用');
+  assert.notEqual(createStartupWindow(), destroyedWindow, '已销毁的启动窗口必须允许重建');
 });
 
 test('bootstrap installs redaction and fatal logging before requiring main', () => {
