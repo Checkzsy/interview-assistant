@@ -156,4 +156,62 @@ describe('SessionSettingsPopover answer style presets', () => {
     rerenderPopover(true)
     await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument())
   })
+
+  it('shows an alert and recovers after a think toggle save failure', async () => {
+    updateConfigMock.mockRejectedValueOnce(new Error('think failed'))
+
+    renderPopover()
+    fireEvent.click(screen.getByRole('button', { name: '思考模式切换' }))
+
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('think failed'))
+    expect(screen.getByRole('button', { name: '思考模式切换' })).not.toBeDisabled()
+    expect(screen.getByRole('button', { name: '思考模式切换' })).toHaveAttribute('aria-pressed', 'false')
+    expect(getConfigMock).not.toHaveBeenCalled()
+  })
+
+  it('shows an alert and recovers after a position save failure', async () => {
+    updateConfigMock.mockRejectedValueOnce(new Error('position failed'))
+    seedStore()
+    useInterviewStore.setState({
+      options: { positions: ['前端工程师', '后端工程师'], languages: ['中文'], whisper_models: [] },
+    } as never)
+
+    renderPopover()
+    fireEvent.change(screen.getByRole('combobox', { name: '目标岗位' }), {
+      target: { value: '后端工程师' },
+    })
+
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('position failed'))
+    expect(screen.getByRole('combobox', { name: '目标岗位' })).not.toBeDisabled()
+    expect(screen.getByRole('combobox', { name: '目标语言' })).not.toBeDisabled()
+  })
+
+  it('shows an alert and recovers after a language save failure', async () => {
+    updateConfigMock.mockRejectedValueOnce(new Error('language failed'))
+    seedStore()
+    useInterviewStore.setState({
+      options: { positions: ['前端工程师'], languages: ['中文', '英文'], whisper_models: [] },
+    } as never)
+
+    renderPopover()
+    fireEvent.change(screen.getByRole('combobox', { name: '目标语言' }), {
+      target: { value: '英文' },
+    })
+
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('language failed'))
+    expect(screen.getByRole('combobox', { name: '目标语言' })).not.toBeDisabled()
+    expect(screen.getByRole('combobox', { name: '目标岗位' })).not.toBeDisabled()
+  })
+
+  it('clears a settings save error when the popover closes and reopens', async () => {
+    updateConfigMock.mockRejectedValueOnce(new Error('think failed'))
+
+    const { rerenderPopover } = renderPopover()
+    fireEvent.click(screen.getByRole('button', { name: '思考模式切换' }))
+    await waitFor(() => expect(screen.getByRole('alert')).toHaveTextContent('think failed'))
+
+    rerenderPopover(false)
+    rerenderPopover(true)
+    await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument())
+  })
 })

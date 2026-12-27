@@ -240,27 +240,38 @@ def retrieve(
     hit_rows: list[dict] = []
     error: dict = {}
     done = threading.Event()
-    abandoned = threading.Event()
+    lock = threading.Lock()
+    abandoned = False
     conns: list = []
     candidate_limit = min(40, max(k * 4, 12))
 
     def _runner() -> None:
         # store 初始化（含旧库 tokenizer 迁移）放在看门狗线程里，首次检索不会被
         # 整库重写拖过 deadline；迁移本身继续在后台完成。
+        conn = None
         try:
             store = _get_store()
             conn = store.open_connection()
-            conns.append(conn)
-            if abandoned.is_set():
-                conn.close()
-                return
+            with lock:
+                if abandoned:
+                    return
+                conns.append(conn)
             rows = store.fts_search(
                 fts_expr, limit=candidate_limit, interrupt_connection=conn
             )
             hit_rows.extend(rows)
         except Exception as e:
-            error["e"] = str(e)
+            with lock:
+                error["e"] = str(e)
         finally:
+            with lock:
+                if conn is not None:
+                    if conn in conns:
+                        conns.remove(conn)
+                    try:
+                        conn.close()
+                    except Exception:
+                        pass
             done.set()
 
     t = threading.Thread(target=_runner, name="kb-fts", daemon=True)
@@ -268,22 +279,19 @@ def retrieve(
     t0 = time.monotonic()
     timed_out = not done.wait(max(0.0, deadline_ms / 1000.0))
     if timed_out:
-        abandoned.set()
-        for conn in list(conns):
-            try:
-                conn.interrupt()
-            except Exception:
-                pass
-        done.wait(0.05)
+        with lock:
+            abandoned = True
+            for conn in conns:
+                try:
+                    conn.interrupt()
+                except Exception:
+                    pass
+    with lock:
+        error_message = error.get("e", "")
     elapsed_ms = int((time.monotonic() - t0) * 1000)
-    for conn in list(conns):
-        try:
-            conn.close()
-        except Exception:
-            pass
 
-    if error:
-        _log.warning("kb retrieve error q=%r: %s", q, error.get("e"))
+    if error_message:
+        _log.warning("kb retrieve error q=%r: %s", q, error_message)
 
     hits: list[KBHit] = []
 
@@ -351,7 +359,7 @@ def retrieve(
                 "hit_count": len(hits),
                 "latency_ms": elapsed_ms,
                 "timed_out": timed_out,
-                "error": error.get("e"),
+                "error": error_message or None,
                 "top_section_paths": [h.section_path for h in hits[:3]],
             }
         )

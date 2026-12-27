@@ -1,4 +1,4 @@
-from fastapi import APIRouter
+from fastapi import APIRouter, Query
 from services.storage.knowledge import get_summary, get_history, reset_all
 
 router = APIRouter()
@@ -11,7 +11,10 @@ async def api_knowledge_summary():
 
 
 @router.get("/knowledge/history")
-async def api_knowledge_history(page: int = 1, page_size: int = 20):
+async def api_knowledge_history(
+    page: int = Query(1, ge=1),
+    page_size: int = Query(20, ge=1, le=100),
+):
     return get_history(page, page_size, ABILITY_SESSION_TYPES)
 
 

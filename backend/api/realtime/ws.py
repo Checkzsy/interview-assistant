@@ -402,18 +402,20 @@ def _enqueue_broadcast(
 
 
 def _ws_authorized(ws: WebSocket) -> bool:
-    if is_auth_disabled():
-        return True
     _client = getattr(ws, "client", None)
     client_host = _client.host if _client else None
     request_url = getattr(ws, "url", None)
-    if loopback_bypass_allowed(
+    origin = ws.headers.get("origin")
+    loopback_allowed = loopback_bypass_allowed(
         client_host,
-        ws.headers.get("origin"),
+        origin,
         getattr(request_url, "hostname", None),
         getattr(request_url, "scheme", "ws"),
         getattr(request_url, "port", None),
-    ):
+    )
+    if is_auth_disabled():
+        return not origin or loopback_allowed
+    if loopback_allowed:
         return True
     token = ws.query_params.get("token")
     if not token:

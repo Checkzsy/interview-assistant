@@ -30,10 +30,24 @@ export function useAudioInputMonitor({
   const inputMonitorStartSeqRef = useRef(0)
   const selectedCandidateMicRef = useRef<number | null>(selectedCandidateMic)
   selectedCandidateMicRef.current = selectedCandidateMic
+  const meterDeviceIdRef = useRef<number | null>(null)
 
   useEffect(() => {
     setInputLevel(null)
   }, [selectedCandidateMic])
+
+  useEffect(() => {
+    if (!inputMeterOpen) return
+    const meterDeviceId = meterDeviceIdRef.current
+    if (
+      selectedCandidateMic === null ||
+      selectedCandidateMic !== meterDeviceId ||
+      (isRecording && !isPaused)
+    ) {
+      setInputMeterOpen(false)
+      setInputLevel(null)
+    }
+  }, [inputMeterOpen, selectedCandidateMic, isRecording, isPaused])
 
   useEffect(() => {
     if (!inputMeterOpen) return
@@ -60,6 +74,7 @@ export function useAudioInputMonitor({
     return () => {
       cancelled = true
       window.clearInterval(timer)
+      meterDeviceIdRef.current = null
       void api.audioInputMonitorStop().catch(() => undefined)
     }
   }, [inputMeterOpen])
@@ -97,6 +112,7 @@ export function useAudioInputMonitor({
         has_signal: Boolean(status.has_signal),
         error: status.error,
       })
+      meterDeviceIdRef.current = targetDeviceId
       setInputMeterOpen(true)
     } catch (e: unknown) {
       if (isCurrentStart()) {

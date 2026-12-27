@@ -335,14 +335,15 @@ jobs:
   # When this gate fails on visual diff, regenerate baselines on the
   # branch via the `update-visual-snapshots` workflow.
   ci-gate:
-    needs: [backend, frontend, desktop, e2e-playwright, e2e-smoke, e2e-visual]
+    needs: [changes, backend, frontend, desktop, e2e-playwright, e2e-smoke, e2e-visual]
     if: always()
     runs-on: ubuntu-24.04
     steps:
       - name: Check all required jobs succeeded or were skipped
         run: |
           ok=true
-          for r in "${{ needs.backend.result }}" \
+          for r in "${{ needs.changes.result }}" \
+                   "${{ needs.backend.result }}" \
                    "${{ needs.frontend.result }}" \
                    "${{ needs.desktop.result }}" \
                    "${{ needs.e2e-playwright.result }}" \

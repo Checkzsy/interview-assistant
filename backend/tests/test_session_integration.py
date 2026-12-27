@@ -125,13 +125,66 @@ class _AuthFakeWS:
         self.url = SimpleNamespace(scheme="ws", hostname=host, port=port)
 
 
-def test_websocket_allows_local_requests_when_auth_is_not_enabled(monkeypatch: pytest.MonkeyPatch):
+def test_websocket_allows_same_origin_when_auth_is_not_enabled(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.delenv("IA_AUTH_ENABLE", raising=False)
     monkeypatch.delenv("IA_AUTH_DISABLE", raising=False)
     monkeypatch.delenv("IA_AUTH_TOKEN", raising=False)
-    ws = _AuthFakeWS(origin="http://localhost:5173")
+    ws = _AuthFakeWS(origin="http://localhost:18080")
 
     assert ws_mod._ws_authorized(ws) is True
+
+
+def test_websocket_allows_same_origin_vite_proxy_shape_when_auth_is_not_enabled(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.delenv("IA_AUTH_ENABLE", raising=False)
+    monkeypatch.delenv("IA_AUTH_DISABLE", raising=False)
+    monkeypatch.delenv("IA_AUTH_TOKEN", raising=False)
+    ws = _AuthFakeWS(origin="http://localhost:5173", host="localhost", port=5173)
+
+    assert ws_mod._ws_authorized(ws) is True
+
+
+def test_websocket_allows_missing_origin_when_auth_is_not_enabled(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.delenv("IA_AUTH_ENABLE", raising=False)
+    monkeypatch.delenv("IA_AUTH_DISABLE", raising=False)
+    monkeypatch.delenv("IA_AUTH_TOKEN", raising=False)
+    ws = _AuthFakeWS(origin=None)
+
+    assert ws_mod._ws_authorized(ws) is True
+
+
+def test_websocket_allows_no_origin_test_client_when_auth_is_not_enabled(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.delenv("IA_AUTH_ENABLE", raising=False)
+    monkeypatch.delenv("IA_AUTH_DISABLE", raising=False)
+    monkeypatch.delenv("IA_AUTH_TOKEN", raising=False)
+    ws = _AuthFakeWS(origin=None)
+    ws.client = SimpleNamespace(host="testclient")
+
+    assert ws_mod._ws_authorized(ws) is True
+
+
+def test_websocket_rejects_cross_origin_when_auth_is_not_enabled(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.delenv("IA_AUTH_ENABLE", raising=False)
+    monkeypatch.delenv("IA_AUTH_DISABLE", raising=False)
+    monkeypatch.delenv("IA_AUTH_TOKEN", raising=False)
+    ws = _AuthFakeWS(origin="http://evil.example")
+
+    assert ws_mod._ws_authorized(ws) is False
+
+
+def test_websocket_rejects_cross_origin_with_token_when_auth_is_not_enabled(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    monkeypatch.delenv("IA_AUTH_ENABLE", raising=False)
+    monkeypatch.delenv("IA_AUTH_DISABLE", raising=False)
+    monkeypatch.delenv("IA_AUTH_TOKEN", raising=False)
+    ws = _AuthFakeWS(origin="http://evil.example", token="valid-token")
+    monkeypatch.setattr(ws_mod, "verify_token", lambda token: token == "valid-token")
+
+    assert ws_mod._ws_authorized(ws) is False
 
 
 def test_websocket_loopback_rejects_cross_origin_without_token(monkeypatch: pytest.MonkeyPatch):

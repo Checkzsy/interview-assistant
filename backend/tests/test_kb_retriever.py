@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -121,6 +122,109 @@ def test_deadline_enforced(setup_retriever, monkeypatch):
     assert hits == []
     # 允许 watchdog 再等 50ms 让子线程退出 + 一点调度延迟
     assert elapsed_ms < 250, f"deadline 超时保护失效, 实际 {elapsed_ms:.0f}ms"
+
+
+def test_deadline_interrupts_without_main_thread_close(setup_retriever, monkeypatch):
+    from services.kb import retriever
+
+    query_started = threading.Event()
+    release_query = threading.Event()
+    query_returning = threading.Event()
+    worker_closed = threading.Event()
+    interrupt_active = threading.Event()
+    close_during_interrupt = threading.Event()
+    close_threads = []
+    interrupt_threads = []
+    fts_calls = []
+
+    class FakeConnection:
+        def interrupt(self):
+            interrupt_threads.append(threading.current_thread())
+            interrupt_active.set()
+            release_query.set()
+            assert query_returning.wait(2)
+            close_during_interrupt.wait(0.05)
+            interrupt_active.clear()
+
+        def close(self):
+            close_threads.append(threading.current_thread())
+            if interrupt_active.is_set():
+                close_during_interrupt.set()
+            worker_closed.set()
+
+    connection = FakeConnection()
+
+    class FakeStore:
+        def open_connection(self):
+            return connection
+
+        def fts_search(self, query, limit, *, interrupt_connection):
+            fts_calls.append((query, limit, interrupt_connection))
+            query_started.set()
+            assert release_query.wait(2)
+            query_returning.set()
+            return []
+
+    monkeypatch.setattr(retriever, "_get_store", lambda: FakeStore())
+    caller = threading.current_thread()
+    try:
+        result = retriever.retrieve("RDB", k=3, deadline_ms=100)
+        assert query_started.is_set()
+        assert result == []
+        assert interrupt_threads == [caller]
+        assert not close_during_interrupt.is_set()
+    finally:
+        release_query.set()
+        assert worker_closed.wait(2)
+
+    assert len(fts_calls) == 1
+    assert len(close_threads) == 1
+    assert close_threads[0] is not caller
+
+
+def test_connection_opened_after_timeout_is_closed_without_search(setup_retriever, monkeypatch):
+    from services.kb import retriever
+
+    open_started = threading.Event()
+    release_open = threading.Event()
+    worker_closed = threading.Event()
+    fts_calls = []
+    close_threads = []
+    caller = threading.current_thread()
+
+    class FakeConnection:
+        def interrupt(self):
+            pytest.fail("unregistered connection must not be interrupted")
+
+        def close(self):
+            close_threads.append(threading.current_thread())
+            worker_closed.set()
+
+    connection = FakeConnection()
+
+    class FakeStore:
+        def open_connection(self):
+            open_started.set()
+            assert release_open.wait(2)
+            return connection
+
+        def fts_search(self, *args, **kwargs):
+            fts_calls.append((args, kwargs))
+            return []
+
+    monkeypatch.setattr(retriever, "_get_store", lambda: FakeStore())
+    try:
+        result = retriever.retrieve("RDB", k=3, deadline_ms=100)
+        assert open_started.is_set()
+        assert result == []
+        assert close_threads == []
+    finally:
+        release_open.set()
+        assert worker_closed.wait(2)
+
+    assert fts_calls == []
+    assert len(close_threads) == 1
+    assert close_threads[0] is not caller
 
 
 @pytest.mark.parametrize(
