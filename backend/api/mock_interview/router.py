@@ -157,7 +157,15 @@ async def submit_audio_answer(
     duration_ms: int = 0,
 ):
     """接收 WAV 语音回答，ASR 转写后按文字回答落库。"""
-    raw = await file.read()
+    max_bytes = mock_interview_audio.MAX_WAV_BYTES
+    chunks = []
+    total_bytes = 0
+    while chunk := await file.read(64 * 1024):
+        total_bytes += len(chunk)
+        if total_bytes > max_bytes:
+            raise HTTPException(status_code=413, detail="语音文件超过大小限制")
+        chunks.append(chunk)
+    raw = b"".join(chunks)
     cfg = get_config()
     try:
         audio, sample_rate = await run_in_threadpool(mock_interview_audio.decode_wav_to_float32, raw)

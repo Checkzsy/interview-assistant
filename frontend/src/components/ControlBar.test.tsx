@@ -889,6 +889,107 @@ describe('ControlBar', () => {
     expect(screen.queryByText('80%')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: '测试麦克风输入' })).not.toBeDisabled()
   })
+
+  it('closes the open meter and stops monitoring after switching candidate microphones', async () => {
+    useInterviewStore.setState({
+      config: {
+        ...(useInterviewStore.getState().config as object),
+        candidate_asr_enabled: true,
+      },
+      devices: [
+        { id: 10, name: 'System Loopback', channels: 2, is_loopback: true, host_api: 'Core Audio' },
+        { id: 11, name: 'USB Mic', channels: 1, is_loopback: false, host_api: 'Core Audio' },
+        { id: 12, name: 'Desk Mic', channels: 1, is_loopback: false, host_api: 'Core Audio' },
+      ],
+    } as any)
+
+    render(<ControlBar />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: '选择我的麦克风' })).toHaveTextContent('当前：USB Mic')
+    })
+    fireEvent.click(screen.getByRole('button', { name: '测试麦克风输入' }))
+    expect(await screen.findByText('50%')).toBeInTheDocument()
+    expect(screen.getByRole('dialog', { name: '麦克风输入测试' })).toBeInTheDocument()
+
+    fireEvent.click(screen.getByRole('button', { name: '选择我的麦克风' }))
+    fireEvent.click(screen.getByText('Desk Mic'))
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: '麦克风输入测试' })).not.toBeInTheDocument()
+    })
+    expect(apiMock.audioInputMonitorStop).toHaveBeenCalledTimes(1)
+    expect(apiMock.audioInputMonitorStart).toHaveBeenCalledTimes(1)
+    expect(screen.queryByText('50%')).not.toBeInTheDocument()
+  })
+
+  it('closes the open meter and stops monitoring when the candidate microphone becomes null', async () => {
+    useInterviewStore.setState({
+      config: {
+        ...(useInterviewStore.getState().config as object),
+        candidate_asr_enabled: true,
+      },
+      devices: [
+        { id: 10, name: 'System Loopback', channels: 2, is_loopback: true, host_api: 'Core Audio' },
+        { id: 11, name: 'USB Mic', channels: 1, is_loopback: false, host_api: 'Core Audio' },
+      ],
+    } as any)
+
+    render(<ControlBar />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: '选择我的麦克风' })).toHaveTextContent('当前：USB Mic')
+    })
+    fireEvent.click(screen.getByRole('button', { name: '测试麦克风输入' }))
+    expect(await screen.findByText('50%')).toBeInTheDocument()
+
+    act(() => {
+      useInterviewStore.setState({
+        devices: [
+          { id: 10, name: 'System Loopback', channels: 2, is_loopback: true, host_api: 'Core Audio' },
+        ],
+      } as any)
+    })
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: '麦克风输入测试' })).not.toBeInTheDocument()
+    })
+    expect(apiMock.audioInputMonitorStop).toHaveBeenCalledTimes(1)
+    expect(screen.queryByText('50%')).not.toBeInTheDocument()
+  })
+
+  it('closes the open meter and stops monitoring when recording resumes', async () => {
+    useInterviewStore.setState({
+      config: {
+        ...(useInterviewStore.getState().config as object),
+        candidate_asr_enabled: true,
+      },
+      isRecording: true,
+      isPaused: true,
+      devices: [
+        { id: 10, name: 'System Loopback', channels: 2, is_loopback: true, host_api: 'Core Audio' },
+        { id: 11, name: 'USB Mic', channels: 1, is_loopback: false, host_api: 'Core Audio' },
+      ],
+    } as any)
+
+    render(<ControlBar />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: '选择我的麦克风' })).toHaveTextContent('当前：USB Mic')
+    })
+    fireEvent.click(screen.getByRole('button', { name: '测试麦克风输入' }))
+    expect(await screen.findByText('50%')).toBeInTheDocument()
+
+    act(() => {
+      useInterviewStore.setState({ isPaused: false } as any)
+    })
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog', { name: '麦克风输入测试' })).not.toBeInTheDocument()
+    })
+    expect(apiMock.audioInputMonitorStop).toHaveBeenCalledTimes(1)
+    expect(screen.queryByText('50%')).not.toBeInTheDocument()
+  })
 })
 
 describe('ControlBar mobile collapse', () => {

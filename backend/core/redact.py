@@ -11,7 +11,7 @@ _PATTERNS = (
     (r"\b([a-z][a-z0-9+.-]*://)[^\s/@?#]+@", r"\1***@"),
     (r"\b(authorization[\"']?\s*[:=]\s*[\"']?\s*(?:bearer|basic)\s+)[^\s\"',;}\]&]+", r"\1***"),
     (r"\b(x-api(?:-access)?-key[\"']?\s*[:=]\s*[\"']?)[^\s\"',;}\]&]+", r"\1***"),
-    (r"([?&](?:access_token|refresh_token|api_key|apikey|token)=)[^&\s\"'#<>]+", r"\1***"),
+    (r"([?&](?:access_token|refresh_token|api_key|apikey|token|t)=)[^&\s\"'#<>]+", r"\1***"),
     (
         r"(?<![\w-])(" + _CREDENTIAL_KEY + r")(" + _BACKSLASH + r"?[\"']?\s*[:=]\s*)"
         r"(" + _BACKSLASH + r"?[\"'])((?:" + _BACKSLASH + r".|(?!\3).)*?)\3",

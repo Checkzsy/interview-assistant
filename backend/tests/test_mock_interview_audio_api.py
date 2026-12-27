@@ -92,3 +92,26 @@ def test_mock_interview_audio_answer_rejects_invalid_wav(tmp_path, monkeypatch):
             files={"file": ("bad.wav", b"not a wav", "audio/wav")},
         )
         assert resp.status_code == 422
+
+
+def test_mock_interview_audio_answer_rejects_oversized_upload_before_decode(monkeypatch):
+    router = importlib.import_module("api.mock_interview.router")
+    audio_mod = importlib.import_module("services.mock_interview_audio")
+    monkeypatch.setattr(audio_mod, "MAX_WAV_BYTES", 32)
+    decode_calls = []
+
+    def fail_decode(data):
+        decode_calls.append(data)
+        raise AssertionError("decoder must not run for an oversized upload")
+
+    monkeypatch.setattr(audio_mod, "decode_wav_to_float32", fail_decode)
+    wav = _wav_bytes(np.zeros(64, dtype=np.float32))
+
+    with _client() as client:
+        resp = client.post(
+            "/api/mock-interview/questions/999/answer/audio",
+            files={"file": ("large.wav", wav, "audio/wav")},
+        )
+
+    assert resp.status_code == 413
+    assert decode_calls == []

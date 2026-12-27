@@ -131,6 +131,114 @@ describe('InterviewOverlay', () => {
     expect(apiMock.getConfig).toHaveBeenCalledTimes(1)
   })
 
+  it('retries initial config hydration after 300ms and applies the result', async () => {
+    vi.useFakeTimers()
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      apiMock.getConfig
+        .mockRejectedValueOnce(new Error('temporary failure'))
+        .mockResolvedValueOnce({ written_exam_mode: true })
+      useInterviewStore.setState({ qaPairs: [], isRecording: true, config: null })
+
+      render(<InterviewOverlay />)
+
+      expect(apiMock.getConfig).toHaveBeenCalledTimes(1)
+      await act(async () => {
+        await Promise.resolve()
+      })
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(299)
+      })
+      expect(apiMock.getConfig).toHaveBeenCalledTimes(1)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1)
+      })
+      await act(async () => {
+        await Promise.resolve()
+      })
+
+      expect(apiMock.getConfig).toHaveBeenCalledTimes(2)
+      expect(useInterviewStore.getState().config?.written_exam_mode).toBe(true)
+      expect(warnSpy).not.toHaveBeenCalled()
+    } finally {
+      vi.useRealTimers()
+      warnSpy.mockRestore()
+    }
+  })
+
+  it('stops after three config hydration attempts and warns once', async () => {
+    vi.useFakeTimers()
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      apiMock.getConfig.mockRejectedValue(new Error('offline'))
+      useInterviewStore.setState({ qaPairs: [], isRecording: true, config: null })
+
+      render(<InterviewOverlay />)
+
+      expect(apiMock.getConfig).toHaveBeenCalledTimes(1)
+      await act(async () => {
+        await Promise.resolve()
+      })
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(300)
+      })
+      await act(async () => {
+        await Promise.resolve()
+      })
+      expect(apiMock.getConfig).toHaveBeenCalledTimes(2)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(600)
+      })
+      await act(async () => {
+        await Promise.resolve()
+      })
+      expect(apiMock.getConfig).toHaveBeenCalledTimes(3)
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10000)
+      })
+      await act(async () => {
+        await Promise.resolve()
+      })
+
+      expect(apiMock.getConfig).toHaveBeenCalledTimes(3)
+      expect(warnSpy).toHaveBeenCalledTimes(1)
+      expect(String(warnSpy.mock.calls[0][0])).toContain('[InterviewOverlay]')
+      expect(useInterviewStore.getState().config).toBeNull()
+    } finally {
+      vi.useRealTimers()
+      warnSpy.mockRestore()
+    }
+  })
+
+  it('cancels pending config hydration retries after unmount', async () => {
+    vi.useFakeTimers()
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      apiMock.getConfig.mockRejectedValue(new Error('offline'))
+      useInterviewStore.setState({ qaPairs: [], isRecording: true, config: null })
+
+      const view = render(<InterviewOverlay />)
+      await act(async () => {
+        await Promise.resolve()
+      })
+
+      view.unmount()
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1000)
+      })
+      await act(async () => {
+        await Promise.resolve()
+      })
+
+      expect(apiMock.getConfig).toHaveBeenCalledTimes(1)
+      expect(warnSpy).not.toHaveBeenCalled()
+      expect(useInterviewStore.getState().config).toBeNull()
+    } finally {
+      vi.useRealTimers()
+      warnSpy.mockRestore()
+    }
+  })
+
   it('shows failed screenshot self-checks inside prompt overlay mode', () => {
     useUiPrefsStore.setState({ interviewOverlayMode: 'prompt', interviewOverlayShowBg: false })
     localStorage.setItem('ia_overlay_mode', 'prompt')

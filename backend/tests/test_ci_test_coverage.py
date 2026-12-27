@@ -62,3 +62,15 @@ def test_backend_path_filter_covers_root_launchers():
     }
     missing = sorted(expected - paths)
     assert missing == [], f"backend 路径过滤器遗漏: {missing}"
+
+
+def test_ci_gate_depends_on_changes_job():
+    text = CI_YML.read_text(encoding="utf-8")
+    marker = "\n  ci-gate:\n"
+    assert marker in text, "ci.yml 中未找到 ci-gate job"
+    gate = text.split(marker, 1)[1]
+    needs_match = re.search(r"^    needs: \[([^\]]+)\]$", gate, re.MULTILINE)
+    assert needs_match, "ci-gate 缺少 needs 列表"
+    needs = {item.strip() for item in needs_match.group(1).split(",")}
+    assert "changes" in needs, "ci-gate 必须依赖 changes job"
+    assert "${{ needs.changes.result }}" in gate, "ci-gate 结果循环必须检查 needs.changes.result"

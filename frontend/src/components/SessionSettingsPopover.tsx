@@ -12,7 +12,7 @@ import {
 import { useShallow } from 'zustand/react/shallow'
 import { useInterviewStore } from '@/stores/configStore'
 import { refreshConfig, updateConfigAndRefresh } from '@/lib/configSync'
-import { api, type AnswerStylePreset } from '@/lib/api'
+import { api, getErrorMessage, type AnswerStylePreset } from '@/lib/api'
 
 interface SessionSettingsPopoverProps {
   open: boolean
@@ -52,9 +52,11 @@ export default function SessionSettingsPopover({
   const [posInput, setPosInput] = useState('')
   const [langInput, setLangInput] = useState('')
   const [configBusy, setConfigBusy] = useState(false)
+  const [configError, setConfigError] = useState('')
   const [presetError, setPresetError] = useState<'' | 'save' | 'refresh'>('')
 
   useEffect(() => {
+    setConfigError('')
     setPresetError('')
   }, [open])
 
@@ -84,8 +86,11 @@ export default function SessionSettingsPopover({
     if (configBusy) return
     const next = !thinkOn
     setConfigBusy(true)
+    setConfigError('')
     try {
       await updateConfigAndRefresh({ think_mode: next, think_effort: next ? 'xhigh' : 'off' })
+    } catch (error) {
+      setConfigError(getErrorMessage(error, '设置保存失败，请重试。'))
     } finally {
       setConfigBusy(false)
     }
@@ -94,8 +99,11 @@ export default function SessionSettingsPopover({
     const v = val.trim()
     if (configBusy || !v || v === config?.position) return
     setConfigBusy(true)
+    setConfigError('')
     try {
       await updateConfigAndRefresh({ position: v })
+    } catch (error) {
+      setConfigError(getErrorMessage(error, '设置保存失败，请重试。'))
     } finally {
       setConfigBusy(false)
     }
@@ -104,8 +112,11 @@ export default function SessionSettingsPopover({
     const v = val.trim()
     if (configBusy || !v || v === config?.language) return
     setConfigBusy(true)
+    setConfigError('')
     try {
       await updateConfigAndRefresh({ language: v })
+    } catch (error) {
+      setConfigError(getErrorMessage(error, '设置保存失败，请重试。'))
     } finally {
       setConfigBusy(false)
     }
@@ -173,6 +184,14 @@ export default function SessionSettingsPopover({
       </div>
 
       <div className="px-3.5 py-3 space-y-3.5 max-h-[min(70vh,560px)] overflow-y-auto">
+        {configError && (
+          <div
+            role="alert"
+            className="mt-1.5 flex items-center justify-between gap-2 text-[10px] text-accent-red"
+          >
+            <span>{configError}</span>
+          </div>
+        )}
         {/* ── Think ── */}
         <section className="rounded-xl border border-bg-hover/40 bg-bg-tertiary/25 overflow-hidden">
           <button

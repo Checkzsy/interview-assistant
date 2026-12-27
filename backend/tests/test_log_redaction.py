@@ -98,6 +98,9 @@ def _read(path: str) -> str:
         ("max_tokens=1000 processed 3 tokens", "max_tokens=1000 processed 3 tokens"),
         ("max_tokens=4096 top_k=5", "max_tokens=4096 top_k=5"),
         ("tokens=3", "tokens=3"),
+        ("/path?t=secret-value", "/path?t=***"),
+        ("/path?x=1&t=secret-value", "/path?x=1&t=***"),
+        ("GET /path?term=public&time=10 HTTP/1.1", "GET /path?term=public&time=10 HTTP/1.1"),
     ],
 )
 def test_redact_text_masks_supported_credentials(text, expected):

@@ -101,13 +101,32 @@ export default function InterviewOverlay() {
   // window has switched to written-exam mode.
   useEffect(() => {
     let active = true
-    api.getConfig()
-      .then((nextConfig) => {
-        if (active) setConfig(nextConfig)
-      })
-      .catch(() => {})
+    let retryTimer: number | null = null
+    const load = (attempt: number) => {
+      api.getConfig()
+        .then((nextConfig) => {
+          if (active) setConfig(nextConfig)
+        })
+        .catch(() => {
+          if (!active) return
+          if (attempt >= 3) {
+            console.warn('[InterviewOverlay] config hydration failed after 3 attempts')
+            return
+          }
+          const delay = attempt === 1 ? 300 : 600
+          retryTimer = window.setTimeout(() => {
+            retryTimer = null
+            if (active) load(attempt + 1)
+          }, delay)
+        })
+    }
+    load(1)
     return () => {
       active = false
+      if (retryTimer !== null) {
+        window.clearTimeout(retryTimer)
+        retryTimer = null
+      }
     }
   }, [setConfig])
 
