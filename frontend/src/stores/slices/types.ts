@@ -188,6 +188,7 @@ export interface DeviceItem {
   channels: number
   is_loopback: boolean
   is_default_output?: boolean
+  is_default_input?: boolean
   host_api: string
 }
 

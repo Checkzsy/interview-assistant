@@ -69,6 +69,53 @@ def _audio_device_sort_key(device: dict) -> tuple[int, str]:
     return (priority, str(device.get("name") or "").lower())
 
 
+def _normalize_device_name(name: object) -> str:
+    return " ".join(str(name or "").split()).casefold()
+
+
+def _host_api_priority(host_api: str) -> int:
+    lower = host_api.lower()
+    if "wasapi" in lower:
+        return 0
+    if "directsound" in lower:
+        return 1
+    if "mme" in lower:
+        return 2
+    return 3
+
+
+def _mark_default_input_device(devices: list[dict]) -> None:
+    """Mark the OS default input, preferring a high-quality host API duplicate."""
+    try:
+        default_device = sd.default.device
+        default_input = (
+            default_device[0]
+            if isinstance(default_device, (list, tuple))
+            else default_device
+        )
+        if not isinstance(default_input, int) or default_input < 0:
+            return
+        default_info = sd.query_devices(default_input)
+        default_name = _normalize_device_name(default_info.get("name"))
+    except Exception:
+        return
+    if not default_name:
+        return
+    matching = [
+        device
+        for device in devices
+        if not device.get("is_loopback")
+        and _normalize_device_name(device.get("name")) == default_name
+    ]
+    if not matching:
+        return
+    chosen = min(
+        matching,
+        key=lambda device: _host_api_priority(str(device.get("host_api") or "")),
+    )
+    chosen["is_default_input"] = True
+
+
 def _is_sc_id(device_id) -> bool:
     try:
         return int(device_id) >= _SC_ID_BASE
@@ -292,6 +339,7 @@ class AudioCapture:
             sc_devs = _get_sc_loopback_devices()
             result = sc_devs + [d for d in result if not d["is_loopback"]]
 
+        _mark_default_input_device(result)
         result.sort(key=_audio_device_sort_key)
         return result
 

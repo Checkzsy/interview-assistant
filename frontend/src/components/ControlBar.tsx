@@ -27,7 +27,12 @@ import { AudioDevicePicker } from './control-bar/AudioDevicePicker'
 import { QuickPromptsRow } from './control-bar/QuickPromptsRow'
 import { WsReconnectingBanner } from './control-bar/WsReconnectingBanner'
 import ConfirmDialog from './common/ConfirmDialog'
-import { splitAudioDevices } from './control-bar/audioDevices'
+import {
+  chooseCandidateMic,
+  readCandidateMicPreference,
+  saveCandidateMicPreference,
+  splitAudioDevices,
+} from './control-bar/audioDevices'
 import {
   bumpQuickPromptRecent,
   getQuickPrompts,
@@ -248,16 +253,30 @@ export default function ControlBar() {
       if (selectedCandidateMic !== null) setSelectedCandidateMic(null)
       return
     }
-    if (selectedCandidateMic !== null && devices.some((d) => d.id === selectedCandidateMic && !d.is_loopback)) {
+    const current = devices.find(
+      (d) => d.id === selectedCandidateMic && !d.is_loopback,
+    )
+    if (current) {
       if (selectedDevice !== null && selectedCandidateMic === selectedDevice) {
-        const alternativeMic = candidateMicDevices.find((d) => d.id !== selectedDevice)
+        const alternativeMic = chooseCandidateMic(
+          devices,
+          selectedDevice,
+          readCandidateMicPreference(),
+        )
         if (alternativeMic) setSelectedCandidateMic(alternativeMic.id)
       }
       return
     }
-    const mic = candidateMicDevices.find((d) => d.id !== selectedDevice) ?? candidateMicDevices[0]
+    const mic = chooseCandidateMic(devices, selectedDevice, readCandidateMicPreference())
     setSelectedCandidateMic(mic?.id ?? null)
-  }, [devices, candidateMicDevices, selectedCandidateMic, selectedDevice])
+  }, [devices, selectedCandidateMic, selectedDevice])
+
+  const handleSelectCandidateMic = useCallback((deviceId: number) => {
+    const device = candidateMicDevices.find((d) => d.id === deviceId)
+    if (!device) return
+    saveCandidateMicPreference(device)
+    setSelectedCandidateMic(deviceId)
+  }, [candidateMicDevices])
 
   const handlePaste = useCallback((e: React.ClipboardEvent) => {
     const items = e.clipboardData?.items
@@ -664,7 +683,7 @@ export default function ControlBar() {
                 <AudioDevicePicker
                   devices={candidateMicDevices}
                   selectedDevice={selectedCandidateMic}
-                  onSelect={setSelectedCandidateMic}
+                  onSelect={handleSelectCandidateMic}
                   onRefresh={handleRefreshDevices}
                   refreshing={refreshingDevices}
                   selectionDisabled={isRecording && !isPaused}

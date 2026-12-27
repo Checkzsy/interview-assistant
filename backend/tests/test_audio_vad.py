@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -152,3 +153,83 @@ def test_audio_device_sort_keeps_default_loopback_first():
     ordered = sorted(devices, key=_audio_device_sort_key)
 
     assert [item["id"] for item in ordered] == [20001, 20000, 1]
+
+
+def test_list_devices_marks_default_input_preferring_wasapi(monkeypatch):
+    import services.audio as audio_mod
+
+    devices = [
+        {"name": "USB Mic", "max_input_channels": 1, "default_samplerate": 48000, "hostapi": 0},
+        {"name": "USB Mic", "max_input_channels": 1, "default_samplerate": 48000, "hostapi": 1},
+        {"name": "USB Mic", "max_input_channels": 1, "default_samplerate": 48000, "hostapi": 2},
+        {"name": "Line In", "max_input_channels": 1, "default_samplerate": 48000, "hostapi": 1},
+    ]
+    host_apis = [
+        {"name": "MME"},
+        {"name": "Windows DirectSound"},
+        {"name": "Windows WASAPI"},
+    ]
+
+    def query_devices(device=None, kind=None):
+        if device is None:
+            return devices
+        return devices[int(device)]
+
+    monkeypatch.setattr(audio_mod.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(audio_mod.sd, "query_devices", query_devices)
+    monkeypatch.setattr(audio_mod.sd, "query_hostapis", lambda index: host_apis[index])
+    monkeypatch.setattr(audio_mod.sd, "default", SimpleNamespace(device=(0, 0)))
+
+    result = AudioCapture.list_devices()
+    marked = [device for device in result if device.get("is_default_input")]
+
+    assert len(marked) == 1
+    assert marked[0]["name"] == "USB Mic"
+    assert marked[0]["host_api"] == "Windows WASAPI"
+
+
+def test_list_devices_skips_invalid_default_input(monkeypatch):
+    import services.audio as audio_mod
+
+    devices = [
+        {"name": "USB Mic", "max_input_channels": 1, "default_samplerate": 48000, "hostapi": 0},
+    ]
+    host_apis = [{"name": "Core Audio"}]
+
+    def query_devices(device=None, kind=None):
+        if device is None:
+            return devices
+        return devices[int(device)]
+
+    monkeypatch.setattr(audio_mod.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(audio_mod.sd, "query_devices", query_devices)
+    monkeypatch.setattr(audio_mod.sd, "query_hostapis", lambda index: host_apis[index])
+    monkeypatch.setattr(audio_mod.sd, "default", SimpleNamespace(device=(-1, 0)))
+
+    result = AudioCapture.list_devices()
+
+    assert all(not device.get("is_default_input") for device in result)
+
+
+def test_list_devices_survives_default_input_query_failure(monkeypatch):
+    import services.audio as audio_mod
+
+    devices = [
+        {"name": "USB Mic", "max_input_channels": 1, "default_samplerate": 48000, "hostapi": 0},
+    ]
+    host_apis = [{"name": "Core Audio"}]
+
+    def query_devices(device=None, kind=None):
+        if device is None:
+            return devices
+        raise RuntimeError("PortAudio default input unavailable")
+
+    monkeypatch.setattr(audio_mod.platform, "system", lambda: "Linux")
+    monkeypatch.setattr(audio_mod.sd, "query_devices", query_devices)
+    monkeypatch.setattr(audio_mod.sd, "query_hostapis", lambda index: host_apis[index])
+    monkeypatch.setattr(audio_mod.sd, "default", SimpleNamespace(device=(0, 0)))
+
+    result = AudioCapture.list_devices()
+
+    assert len(result) == 1
+    assert not result[0].get("is_default_input")

@@ -43,3 +43,60 @@ export function splitAudioDevices(devices: DeviceItem[]) {
   }
   return { visible, hidden }
 }
+
+export interface CandidateMicPreference {
+  name: string
+  host_api: string
+}
+
+export const CANDIDATE_MIC_PREFERENCE_STORAGE_KEY = 'ia_candidate_mic_preference'
+
+export function readCandidateMicPreference(): CandidateMicPreference | null {
+  try {
+    const raw = localStorage.getItem(CANDIDATE_MIC_PREFERENCE_STORAGE_KEY)
+    if (!raw) return null
+    const parsed: unknown = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object') return null
+    const { name, host_api: hostApi } = parsed as Record<string, unknown>
+    if (typeof name !== 'string' || typeof hostApi !== 'string') return null
+    if (!name.trim() || !hostApi.trim()) return null
+    return { name, host_api: hostApi }
+  } catch {
+    return null
+  }
+}
+
+export function saveCandidateMicPreference(device: DeviceItem): void {
+  try {
+    localStorage.setItem(
+      CANDIDATE_MIC_PREFERENCE_STORAGE_KEY,
+      JSON.stringify({ name: device.name, host_api: device.host_api }),
+    )
+  } catch {
+    // Preference persistence is best-effort when storage is unavailable.
+  }
+}
+
+export function chooseCandidateMic(
+  devices: DeviceItem[],
+  selectedDeviceId: number | null,
+  saved: CandidateMicPreference | null,
+): DeviceItem | undefined {
+  const candidates = devices.filter(
+    (device) => !device.is_loopback && device.id !== selectedDeviceId,
+  )
+  if (saved) {
+    const savedName = normalizeAudioDeviceName(saved.name)
+    const exact = candidates.find(
+      (device) =>
+        normalizeAudioDeviceName(device.name) === savedName &&
+        device.host_api === saved.host_api,
+    )
+    if (exact) return exact
+    const byName = candidates.find(
+      (device) => normalizeAudioDeviceName(device.name) === savedName,
+    )
+    if (byName) return byName
+  }
+  return candidates.find((device) => device.is_default_input) ?? candidates[0]
+}
