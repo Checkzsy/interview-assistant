@@ -5,6 +5,8 @@ import ControlBar from './ControlBar'
 import { useInterviewStore } from '@/stores/configStore'
 import { useUiPrefsStore } from '@/stores/uiPrefsStore'
 
+const MIC_PREFERENCE_STORAGE_KEY = 'ia_candidate_mic_preference'
+
 
 const apiMock = vi.hoisted(() => ({
   ask: vi.fn(),
@@ -668,6 +670,129 @@ describe('ControlBar', () => {
 
     await waitFor(() => {
       expect(apiMock.start).toHaveBeenCalledWith(11, 12)
+    })
+  })
+
+  it('prefers the system default input microphone over an earlier candidate', async () => {
+    useInterviewStore.setState({
+      config: {
+        ...(useInterviewStore.getState().config as object),
+        candidate_asr_enabled: true,
+      },
+      devices: [
+        { id: 1, name: 'loopback', channels: 2, is_loopback: true, is_default_output: true, host_api: 'Core Audio' },
+        { id: 10, name: 'Aux Mic', channels: 1, is_loopback: false, host_api: 'Core Audio' },
+        { id: 11, name: 'USB Mic', channels: 1, is_loopback: false, is_default_input: true, host_api: 'Core Audio' },
+      ],
+    } as any)
+
+    render(<ControlBar />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: '选择我的麦克风' })).toHaveTextContent('当前：USB Mic')
+    })
+    fireEvent.click(screen.getByRole('button', { name: '开始面试' }))
+
+    await waitFor(() => {
+      expect(apiMock.start).toHaveBeenCalledWith(1, 11)
+    })
+    expect(localStorage.getItem(MIC_PREFERENCE_STORAGE_KEY)).toBeNull()
+  })
+
+  it('persists a manually selected candidate microphone and restores it after device ids change', async () => {
+    const config = {
+      ...(useInterviewStore.getState().config as object),
+      candidate_asr_enabled: true,
+    }
+    useInterviewStore.setState({
+      config,
+      devices: [
+        { id: 1, name: 'loopback', channels: 2, is_loopback: true, is_default_output: true, host_api: 'Core Audio' },
+        { id: 10, name: 'Aux Mic', channels: 1, is_loopback: false, host_api: 'Core Audio' },
+        { id: 11, name: 'USB Mic', channels: 1, is_loopback: false, host_api: 'Core Audio' },
+      ],
+    } as any)
+    const { unmount } = render(<ControlBar />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: '选择我的麦克风' })).toHaveTextContent('当前：Aux Mic')
+    })
+    fireEvent.click(screen.getByRole('button', { name: '选择我的麦克风' }))
+    fireEvent.click(within(screen.getByRole('dialog', { name: '音频输入设备列表' })).getByText('USB Mic'))
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: '选择我的麦克风' })).toHaveTextContent('当前：USB Mic')
+    })
+    expect(JSON.parse(localStorage.getItem(MIC_PREFERENCE_STORAGE_KEY)!)).toEqual({
+      name: 'USB Mic',
+      host_api: 'Core Audio',
+    })
+    unmount()
+
+    useInterviewStore.setState({
+      config,
+      devices: [
+        { id: 1, name: 'loopback', channels: 2, is_loopback: true, is_default_output: true, host_api: 'Core Audio' },
+        { id: 21, name: 'USB Mic', channels: 1, is_loopback: false, host_api: 'Core Audio' },
+        { id: 20, name: 'Aux Mic', channels: 1, is_loopback: false, host_api: 'Core Audio' },
+      ],
+    } as any)
+    render(<ControlBar />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: '选择我的麦克风' })).toHaveTextContent('当前：USB Mic')
+    })
+    fireEvent.click(screen.getByRole('button', { name: '开始面试' }))
+
+    await waitFor(() => {
+      expect(apiMock.start).toHaveBeenCalledWith(1, 21)
+    })
+  })
+
+  it('falls back to the system default input when the saved microphone is unavailable', async () => {
+    const saved = JSON.stringify({ name: 'Missing Mic', host_api: 'Core Audio' })
+    localStorage.setItem(MIC_PREFERENCE_STORAGE_KEY, saved)
+    useInterviewStore.setState({
+      config: {
+        ...(useInterviewStore.getState().config as object),
+        candidate_asr_enabled: true,
+      },
+      devices: [
+        { id: 1, name: 'loopback', channels: 2, is_loopback: true, is_default_output: true, host_api: 'Core Audio' },
+        { id: 10, name: 'Aux Mic', channels: 1, is_loopback: false, host_api: 'Core Audio' },
+        { id: 11, name: 'USB Mic', channels: 1, is_loopback: false, is_default_input: true, host_api: 'Core Audio' },
+      ],
+    } as any)
+
+    render(<ControlBar />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: '选择我的麦克风' })).toHaveTextContent('当前：USB Mic')
+    })
+    expect(localStorage.getItem(MIC_PREFERENCE_STORAGE_KEY)).toBe(saved)
+  })
+
+  it('restores a saved microphone by name when its host api changes', async () => {
+    localStorage.setItem(
+      MIC_PREFERENCE_STORAGE_KEY,
+      JSON.stringify({ name: 'USB Mic', host_api: 'MME' }),
+    )
+    useInterviewStore.setState({
+      config: {
+        ...(useInterviewStore.getState().config as object),
+        candidate_asr_enabled: true,
+      },
+      devices: [
+        { id: 1, name: 'loopback', channels: 2, is_loopback: true, is_default_output: true, host_api: 'Core Audio' },
+        { id: 10, name: 'Aux Mic', channels: 1, is_loopback: false, host_api: 'Core Audio' },
+        { id: 12, name: 'USB Mic', channels: 1, is_loopback: false, host_api: 'Windows WASAPI' },
+      ],
+    } as any)
+
+    render(<ControlBar />)
+
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: '选择我的麦克风' })).toHaveTextContent('当前：USB Mic')
     })
   })
 
